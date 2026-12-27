@@ -1,0 +1,28 @@
+//! OneSync synchronization engine.
+//!
+//! See `docs/02-architecture-and-roadmap.md` for the design and the data safety rules.
+
+pub mod actions;
+pub mod cli;
+pub mod config;
+pub mod db;
+pub mod engine;
+pub mod error;
+pub mod exec;
+pub mod filter;
+pub mod i18n;
+pub mod locks;
+pub mod log;
+pub mod model;
+pub mod plan;
+pub mod scan;
+pub mod schedule;
+pub mod secret;
+pub mod session;
+pub mod storage;
+pub mod transfer;
+pub mod vars;
+pub mod versioning;
+
+pub use error::{Error, Result};
+pub use i18n::Text;

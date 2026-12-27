@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OneSync</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<nav id="menubar" role="menubar" data-label="window.menu"></nav>
+<div id="body">
+  <aside id="sidebar">
+    <div class="side-head"><span data-text="window.jobs"></span><span id="side-tools"></span></div>
+    <div id="jobs" role="listbox" data-label="window.jobs" tabindex="0"></div>
+  </aside>
+  <main id="main">
+    <header id="job-head"></header>
+    <section id="folders" data-label="window.folders"></section>
+    <section id="actions" data-label="window.actions"></section>
+    <section id="messages" data-label="window.messages" aria-live="polite"></section>
+    <section id="tabs"></section>
+    <section id="table"></section>
+    <footer id="footer" hidden></footer>
+  </main>
+</div>
+<section id="log" data-label="window.log"></section>
+<div id="toasts" role="status"></div>
+</body>
+</html>

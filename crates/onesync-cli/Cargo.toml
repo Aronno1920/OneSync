@@ -1,0 +1,17 @@
+[package]
+name = "onesync-cli"
+description = "OneSync for scripts, scheduled tasks and unattended servers"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-winres = "0.3.7"
+
+[dependencies]
+onesync-core = { path = "../onesync-core" }
+chrono = "0.4.46"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_System_Console"] }

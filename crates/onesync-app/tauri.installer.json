@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "useLocalToolsDir": true,
+    "resources": { "../../target/release/onesync-cli.exe": "onesync-cli.exe" },
+    "windows": { "nsis": { "installerHooks": "./installer-hooks.nsh", "languages": ["English", "German", "Spanish"] } }
+  }
+}

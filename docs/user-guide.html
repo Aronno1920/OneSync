@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OneSync user guide</title>
+<style>
+:root { color-scheme: light dark; --text: #1b2327; --dim: #5d6a71; --line: #d5dadd; --accent: #0f6b7c; --soft: #eef4f5; --bg: #fff; }
+@media (prefers-color-scheme: dark) { :root { --text: #e6eaec; --dim: #9eabb1; --line: #3c4549; --accent: #55b9cb; --soft: #263034; --bg: #1b1f21; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 "Segoe UI", system-ui, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 24px 64px; }
+h1 { font-size: 28px; margin: 0 0 4px; }
+h2 { font-size: 20px; margin: 40px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+h3 { font-size: 16px; margin: 24px 0 4px; }
+p, li { max-width: 68ch; }
+a { color: var(--accent); }
+code, kbd { font: 13px Consolas, monospace; background: var(--soft); padding: 1px 5px; border-radius: 3px; }
+pre { background: var(--soft); padding: 12px 14px; border-radius: 6px; overflow-x: auto; }
+pre code { background: none; padding: 0; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+th, td { text-align: left; vertical-align: top; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); }
+th { color: var(--dim); font-weight: 600; }
+nav ul { columns: 2; padding-left: 18px; }
+.note { border-left: 3px solid var(--accent); background: var(--soft); padding: 8px 14px; margin: 16px 0; }
+footer { margin-top: 48px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+<h1>OneSync user guide</h1>
+<p>OneSync keeps the contents of two or more folders the same. The folders can be on local disks, network shares or removable drives.</p>
+
+<nav aria-label="Contents"><ul>
+<li><a href="#first">Your first job</a></li>
+<li><a href="#results">Reading the results</a></li>
+<li><a href="#questions">When OneSync asks a question</a></li>
+<li><a href="#direction">All-way and one-way</a></li>
+<li><a href="#old">Getting an old file back</a></li>
+<li><a href="#filters">Leaving files out</a></li>
+<li><a href="#auto">Running automatically</a></li>
+<li><a href="#cli">Command line</a></li>
+<li><a href="#options">Options and language</a></li>
+<li><a href="#settings">Settings and backup</a></li>
+<li><a href="#keys">Keyboard</a></li>
+<li><a href="#limits">Limits</a></li>
+</ul></nav>
+
+<h2 id="first">Your first job</h2>
+<ol>
+<li>Choose <b>Create a job</b> and give it a name.</li>
+<li>Type or browse for the two folders. To add more, use <b>Job &gt; Add folder</b>.</li>
+<li>Choose <b>Analyze</b>. OneSync compares the folders and shows what it would do. Nothing is changed yet.</li>
+<li>Check the list, then choose <b>Synchronize</b>.</li>
+</ol>
+<p>You can also choose <b>Synchronize</b> right away. OneSync then analyzes first and only stops if it has a question.</p>
+<div class="note">Try a new job on copies of your folders first, until you know how it behaves.</div>
+<h3>The window</h3>
+<p>While OneSync is loading, a small picture with moving arrows is shown. After about two seconds, the window follows and fills the screen. To make it smaller, use the button beside <b>Close</b> or drag the title bar. It then stays that size until you end OneSync. The size and position are remembered: in the next session, the same button brings them back.</p>
+
+<h2 id="results">Reading the results</h2>
+<p>Each row is a file or folder. The middle column shows what will happen. Click it to choose something else.</p>
+<div class="scroll"><table>
+<tr><th>Direction</th><th>Meaning</th></tr>
+<tr><td>Arrow</td><td>The file is copied in this direction. An older version at the destination is replaced.</td></tr>
+<tr><td>Bin</td><td>The file is deleted in all folders.</td></tr>
+<tr><td>=</td><td>Already the same everywhere.</td></tr>
+<tr><td>&ndash;</td><td>Nothing is done.</td></tr>
+<tr><td>?</td><td>A conflict. See the next section.</td></tr>
+</table></div>
+<p>To change several rows at once, select them with <kbd>Ctrl</kbd> or <kbd>Shift</kbd> and use the buttons above the list. The tabs show only new, changed, deleted, conflicting or excluded items. The search box accepts part of a name or a pattern such as <code>*.txt</code>.</p>
+<p>A copy never turns into a deletion: if you choose to copy from a folder that does not have the file, the row stays as it is. To delete, choose <b>Delete everywhere</b>.</p>
+
+<h2 id="questions">When OneSync asks a question</h2>
+<p>A yellow bar above the list means that OneSync needs a decision. The job continues after you answer.</p>
+<div class="scroll"><table>
+<tr><th>Button</th><th>What it does</th></tr>
+<tr><td>Show items</td><td>Lists the files concerned, so that you can choose a direction for each.</td></tr>
+<tr><td>Continue</td><td>Goes on with the directions shown in the list.</td></tr>
+<tr><td>Leave these items out</td><td>Goes on, but does not touch these files.</td></tr>
+<tr><td>Try again / Skip</td><td>After an error with one file, for example because another program has it open.</td></tr>
+<tr><td>Stop / Discard this analysis</td><td>Ends here. Files already copied stay in place.</td></tr>
+</table></div>
+<h3>Conflicts</h3>
+<p>If a file was changed in more than one folder since the last synchronization, OneSync proposes the newest version. If the times are less than two seconds apart, it proposes nothing, and both versions stay until you choose. The version that is replaced is kept as an old version.</p>
+<h3>Many deletions</h3>
+<p>If more than half of all files would be deleted, or a folder that had files is now empty, OneSync always asks. Automatic jobs stop instead. This protects you when a drive or share looks empty by mistake.</p>
+<p>What is asked, ignored or stopped can be set for each job under <b>Options &gt; Warnings and errors</b>.</p>
+
+<h2 id="direction">All-way and one-way</h2>
+<p>The button between the folders sets the direction.</p>
+<ul>
+<li><b>All-way:</b> a change in any folder goes to all others.</li>
+<li><b>One-way:</b> changes go only from the source to the other folders, as for a backup.</li>
+</ul>
+<p><b>Propagate deletions</b> and <b>Propagate modifications</b> control whether deleted and changed files are passed on. For one-way jobs, deletions are off until you switch them on. Files that exist only in the destination and were never synchronized are never deleted.</p>
+
+<h2 id="old">Getting an old file back</h2>
+<p>Files that OneSync replaces or deletes are moved to a hidden folder inside the synchronized folder and kept for 30 days:</p>
+<pre><code>_ONESYNC\Versioning\Deleted\2026-12-27_14-05-00\Reports\June.docx
+_ONESYNC\Versioning\Modified\2026-12-27_14-05-00\Reports\June.docx</code></pre>
+<p>Copy the file back to where it was. To see the folder, switch on hidden items in Explorer. The Recycle Bin, another folder or a different time can be set under <b>Options &gt; Old versions</b>.</p>
+
+<h2 id="filters">Leaving files out</h2>
+<p>The quickest way is to right-click a row in the list and choose <b>Never synchronize</b>. All rules of a job are under <b>Options &gt; Filters</b>, on two tabs:</p>
+<ul>
+<li><b>Exclusion filter:</b> what matches one of these rules is neither copied, replaced nor deleted.</li>
+<li><b>Inclusion filter:</b> as soon as there is a rule here, only what matches takes part. Without any rule, everything takes part.</li>
+</ul>
+<p>Type a rule in the box and choose <b>Add</b>:</p>
+<div class="scroll"><table>
+<tr><th>Rule</th><th>Matches</th></tr>
+<tr><td><code>*.tmp</code></td><td>Everything ending in .tmp, in every folder</td></tr>
+<tr><td><code>thumbs.db</code></td><td>This file, in every folder</td></tr>
+<tr><td><code>node_modules</code></td><td>Folders with this name, wherever they are, with everything in them</td></tr>
+<tr><td><code>\Projects\Old</code></td><td>Only this folder or file, counted from the top of the synchronized folder</td></tr>
+<tr><td><code>\Photos\*.jpg</code></td><td>Files directly in this folder, not in its subfolders</td></tr>
+<tr><td><code>Report ?.docx</code></td><td>Report 1.docx, but not Report 10.docx</td></tr>
+</table></div>
+<p>The box beside it limits a rule to files or to folders. <b>More conditions</b> adds size, time, attributes and kind of change. Below every rule you can read what it does. If a rule cannot work, OneSync says why and does not add it.</p>
+<h3>Which rule wins</h3>
+<ol>
+<li>A folder that an exclusion rule matches is left out with everything in it.</li>
+<li>A file that an exclusion rule matches is left out, even if an inclusion rule matches it too.</li>
+<li>If there are inclusion rules, everything else has to match at least one of them. A folder that is named without <code>*</code> and <code>?</code> brings everything in it.</li>
+</ol>
+<p>The order of the rules makes no difference, and neither do upper and lower case.</p>
+<h3>Making sure</h3>
+<p>Enter a path under <b>Check a path</b> to see whether it takes part and which rule decides that. This works before you save the rules. After an analysis, the tab <b>Excluded</b> above the list shows everything that was left out, with the reason.</p>
+
+<h2 id="auto">Running automatically</h2>
+<p>Under <b>Options &gt; Automatic synchronization</b>, a job can start when files change, at intervals, at a set time, when the computer is idle, when a drive is connected, or when OneSync starts or exits.</p>
+<p>This works while OneSync is running. Closing the window leaves it running in the notification area; <b>Exit</b> ends it. To start it with Windows, use <b>Options &gt; General</b>.</p>
+<p>Changes are noticed only while OneSync is running. To also pick up what changed before that, let the job run when OneSync starts, too. If one of the folders is on a drive or server that is away, the job waits until it is back and then compares everything once.</p>
+<p>If an automatic job fails or needs a decision, a message appears next to the notification area. Details are in the log at the bottom of the window and under <b>Tools &gt; History</b>.</p>
+<p>To run a job without OneSync being open, choose <b>Create task</b> on the same page and set the times in Windows Task Scheduler. The job then runs without a window.</p>
+
+<h2 id="cli">Command line</h2>
+<p>Use <code>onesync-cli.exe</code> in scripts. It has no window and uses the settings for automatic mode. It never waits for an answer: whatever is set to ask stops the job instead.</p>
+<pre><code>onesync-cli --list
+onesync-cli -a "My job"
+onesync-cli -s "My job","Second job"
+onesync-cli -sg Nightly
+onesync-cli --help</code></pre>
+<p><code>OneSync.exe</code> accepts the same options and shows its window. With <code>-e</code> it exits when the jobs are done:</p>
+<pre><code>OneSync.exe -s "My job" -m -e</code></pre>
+<p>Exit codes: 0 success, 1 at least one job had problems, 2 wrong options or settings.</p>
+
+<h2 id="options">Options and language</h2>
+<p><b>Options</b> (<kbd>Ctrl+O</kbd>) has two parts. The pages under <b>Application</b> apply to the whole program. The pages under <b>Job</b> apply to the job that is selected above them. Settings that belong together are in one frame, and each has a short explanation below its name. If a setting is grey, switch on the checkbox above it first.</p>
+<div class="scroll"><table>
+<tr><th>Page</th><th>What you find there</th></tr>
+<tr><td>General</td><td>Language, start with Windows, closing the window, notifications</td></tr>
+<tr><td>User interface</td><td>Light or dark colors, how paths are shown</td></tr>
+<tr><td>Event log</td><td>Where messages go, and how detailed they are</td></tr>
+<tr><td>General actions</td><td>Commands before and after every job</td></tr>
+<tr><td>Jobs and groups</td><td>Order of the jobs, groups to start together</td></tr>
+<tr><td>Synchronization rules</td><td>Direction, deletions, comparing and copying</td></tr>
+<tr><td>Automatic synchronization</td><td>When the job starts by itself</td></tr>
+<tr><td>Filters</td><td>Which files and folders take part</td></tr>
+<tr><td>Old versions</td><td>Where replaced and deleted files go, and for how long</td></tr>
+<tr><td>Warnings and errors</td><td>When OneSync asks, goes on or stops</td></tr>
+<tr><td>Custom actions</td><td>Commands before and after this job</td></tr>
+</table></div>
+<h3>Changing the language</h3>
+<p>Choose the language under <b>Options &gt; General</b> and then <b>Apply</b>. Everything changes at once. <b>Same as Windows</b> follows the language of Windows. OneSync speaks English, German, Spanish and Bengali. Messages that come from Windows itself stay in the language of Windows, and this guide is in English.</p>
+
+<h2 id="settings">Settings and backup</h2>
+<p>Settings are in <code>%APPDATA%\OneSync</code>. To carry OneSync on a USB drive, create a folder named <code>OneSyncData</code> next to the program, and it is used instead. Only the size and position of the window and temporary files stay on the computer, in folders named <code>app.onesync.desktop</code>.</p>
+<p><b>File &gt; Export</b> saves a job or all settings to a file. Passwords are not included. Stored passwords are encrypted for your Windows account and cannot be used by others.</p>
+<p>Uninstalling keeps your settings, old versions and scheduled tasks. The option <b>Delete the application data</b> removes only the size and position of the window and temporary files. To remove everything, remove the tasks first, then uninstall with this option, then delete <code>%APPDATA%\OneSync</code>.</p>
+
+<h2 id="keys">Keyboard</h2>
+<div class="scroll"><table>
+<tr><th>Key</th><th>Action</th></tr>
+<tr><td><kbd>Ctrl+A</kbd></td><td>Analyze</td></tr>
+<tr><td><kbd>Ctrl+S</kbd></td><td>Synchronize</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Stop</td></tr>
+<tr><td><kbd>Ctrl+N</kbd>, <kbd>Ctrl+R</kbd>, <kbd>Ctrl+D</kbd></td><td>New job, rename, delete</td></tr>
+<tr><td><kbd>Ctrl+O</kbd></td><td>Options</td></tr>
+<tr><td><kbd>Ctrl+F</kbd></td><td>Find</td></tr>
+<tr><td><kbd>Ctrl+Shift+A</kbd></td><td>Select all rows</td></tr>
+<tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Copy the selected rows to the left or right (two folders)</td></tr>
+<tr><td><kbd>Space</kbd>, <kbd>Del</kbd></td><td>Do nothing, delete everywhere</td></tr>
+<tr><td><kbd>Ctrl+M</kbd></td><td>Hide to the notification area</td></tr>
+<tr><td><kbd>F5</kbd>, <kbd>F1</kbd></td><td>Refresh, this guide</td></tr>
+</table></div>
+
+<h2 id="limits">Limits</h2>
+<ul>
+<li>FTP, SFTP, WebDAV and cloud storage are not available in this version.</li>
+<li>Files that another program has locked are reported and skipped. They are copied next time.</li>
+<li>Symbolic links and junctions are not followed or copied.</li>
+<li>A renamed file is seen as one deleted and one new file.</li>
+<li>If the computer is switched off or OneSync is ended while copying, the old files stay intact. An unfinished copy, whose name ends in <code>.onesync-tmp</code>, is removed at the next synchronization.</li>
+</ul>
+
+<footer>OneSync is developed by bdSpark. &copy; 2026 bdSpark</footer>
+</main>
+</body>
+</html>
