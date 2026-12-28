@@ -1,4 +1,4 @@
-# OneSync 1.1: feature parity with Allway Sync 22.0.1
+# OneSync 1.2: feature parity with Allway Sync 22.0.1
 
 The features are those found in [01-allway-sync-analysis.md](01-allway-sync-analysis.md). How each one was checked is in [04-test-report.md](04-test-report.md).
 
@@ -20,11 +20,11 @@ The features are those found in [01-allway-sync-analysis.md](01-allway-sync-anal
 | Class | Tested | Built | No |
 |---|---|---|---|
 | Essential | 31 | 1 | 0 |
-| Advanced | 15 | 2 | 6 |
+| Advanced | 18 | 2 | 3 |
 | Optional | 9 | 1 | 4 |
 | Future | 0 | 0 | 4 |
 
-The largest gap is remote storage: OneSync cannot connect to FTP, SFTP, WebDAV or cloud storage yet.
+The largest gap is cloud storage with a login of the provider, such as Google Drive, OneDrive and Dropbox. SFTP, WebDAV and S3 work since version 1.2.
 
 ## Window
 
@@ -91,10 +91,10 @@ The largest gap is remote storage: OneSync cannot connect to FTP, SFTP, WebDAV o
 | Network folders | Essential | Tested | Through a share of the same computer |
 | Network folders with another user name and password | Advanced | Built | |
 | Removable drives, recognized by serial number | Essential | Built | Tested with the serial number of a fixed disk; no removable drive was available |
-| SFTP | Advanced | No | Planned next |
-| FTP and FTPS | Advanced | No | Planned next |
-| WebDAV | Advanced | No | Planned next |
-| Amazon S3 and compatible | Advanced | No | Planned next |
+| SFTP | Advanced | Tested | Password or key file. With OpenSSH and rclone on the same computer |
+| FTP and FTPS | Advanced | No | Left out: FTP sends passwords and files without encryption. SFTP takes its place |
+| WebDAV | Advanced | Tested | With rclone on the same computer. Only over HTTPS |
+| Amazon S3 and compatible | Advanced | Tested | With rclone on the same computer, not with a real provider. Large files in parts, in both directions |
 | Google Drive, OneDrive, Dropbox, Box | Future | No | Each needs a program registration at the provider, made by the owner of OneSync |
 | Azure Blob, Google Cloud Storage | Future | No | |
 | Phones and cameras (MTP) | Future | No | |
@@ -106,7 +106,7 @@ The largest gap is remote storage: OneSync cannot connect to FTP, SFTP, WebDAV o
 | Feature | Class | Status | Note |
 |---|---|---|---|
 | At intervals | Essential | Tested | |
-| When files change | Advanced | Tested | Also while one of the folders is away for some time |
+| When files change | Advanced | Tested | Also what changed while OneSync was closed or a drive was away. Files that are still being written follow when they are complete |
 | When a removable drive is connected | Advanced | Built | |
 | When the computer is idle | Advanced | Tested | |
 | When OneSync starts | Advanced | Tested | |
@@ -125,7 +125,11 @@ The largest gap is remote storage: OneSync cannot connect to FTP, SFTP, WebDAV o
 |---|---|
 | Protection against mass deletion | Tested |
 | Compare checksums after copying | Tested |
-| Several files at the same time | Tested |
+| Several files at the same time, with a number that OneSync finds by measuring | Tested |
+| Large files in parts, continued after an interruption | Tested |
+| Only changed parts of large files are sent to servers | Tested |
+| Speed limit for all jobs together, also only at certain times | Tested |
+| Encrypted direct transfer between two computers with OneSync | Tested on one computer |
 | History of all runs | Tested |
 | Filters described in words, and a check what happens to a certain path | Tested |
 | The filter responsible for every excluded item | Tested |

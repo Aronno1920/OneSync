@@ -26,13 +26,18 @@ OneSync replaces an earlier prototype (a Rust engine with gRPC and a C# WinForms
 | GUI | Tauri 2 with WebView2 | Large virtualized tables, theming and dense forms are easy in HTML. Works over Remote Desktop, where OpenGL-based toolkits such as egui's default renderer often fail |
 | Front end | Plain JavaScript modules, no npm packages | No build step and no third-party script supply chain |
 | Splash screen | GDI+, a part of Windows, in a thread of its own | Appears after about a quarter of a second. A page in WebView2 would need about as long as the window that it announces |
-| Concurrency | OS threads and channels | File I/O is blocking on Windows anyway; pause and cancel stay simple |
+| Concurrency | OS threads and channels | File I/O is blocking on Windows anyway; pause and cancel stay simple. Only connections to servers run on Tokio, behind the same blocking interface |
+| Checksums | BLAKE3 | Cryptographic, and faster than any disk here, so it can run along with every copy |
+| SFTP | `russh` | SSH in Rust, no program of the system needed |
+| WebDAV and S3 | `ureq` with `rustls` | HTTPS with blocking calls, which fits the threads |
+| Direct transfer between two computers with OneSync | QUIC with `quinn` | Encrypted, many requests over one connection. Included because it was [measurably faster](05-transfer-engine.md#sftp-and-onesyncs-own-transfer) than SFTP |
+| Encryption for all of them | `aws-lc-rs` | One library instead of several, with hardware acceleration |
 | State | SQLite (bundled) | Atomic per-file updates give crash recovery |
 | Settings | One JSON file, replaced atomically | Readable, diffable, exportable |
 | Credentials | Windows DPAPI | Tied to the Windows account, no key to manage |
 | Languages | One JSON file per language in `locales`, built into the programs | Used by the engine, both programs and the interface alike; translating needs no programming |
 | Plural forms | `intl_pluralrules`, and `Intl.PluralRules` in the interface | The same Unicode rules for every language |
-| Change monitoring | `notify` (ReadDirectoryChangesW) | Standard, supports Linux and macOS too |
+| Change monitoring | `notify` (ReadDirectoryChangesW), and comparing with the records where reports can be missing | Standard, supports Linux and macOS too |
 
 Alternatives rejected: egui and Iced (table and form work, and GPU needs over RDP); keeping WinForms with gRPC (two runtimes, two processes and a network port for a local app).
 
@@ -46,7 +51,16 @@ crates/onesync-core    engine library
   secret      credential protection
   vars        path variables and custom action variables
   filter      pattern matching and filter evaluation
-  storage/    Storage trait and providers
+  storage/    Storage trait and providers: local, SFTP, WebDAV, S3, OneSync on another computer
+  transfer/   how contents get from one place to another, see 05-transfer-engine.md
+    select      chooses the way for each file (no I/O)
+    facts       what is known about disks, shares and this computer
+    adaptive    number of files at the same time, by measuring
+    parts       one file in parts, with a checksum for each
+    checkpoint  continuing after an interruption
+    limit       speed limit
+    native/     functions of Windows and Unix
+  direct/     direct transfer between two computers with OneSync: protocol and server
   scan        directory enumeration
   plan        change detection and decisions (pure logic)
   exec        safe file operations
@@ -56,11 +70,13 @@ crates/onesync-core    engine library
   db          sync state and statistics
   log         event log in memory and as a file
   session     one job's run: analyze, review, synchronize
-  schedule    triggers
+  schedule    triggers by the clock and by events
+  watch/      the trigger *When files change*
   engine      all jobs, event stream
   cli         command line syntax, shared by both programs
 crates/onesync-app     desktop shell: splash screen, window, tray, Explorer menu, Task Scheduler
 crates/onesync-cli     the same engine without a window
+crates/onesync-bench   measures ways of transferring files, not delivered
 ui/                    front end
 locales/               all texts, one file per language
 tests/                 tests of the finished programs, through their real windows and files
@@ -85,8 +101,12 @@ These are requirements, each covered by a test. [04-test-report.md](04-test-repo
 11. Overlapping roots (one inside another) are rejected.
 12. *Mass deletion* is an additional warning class: more than half of the known files would be deleted, or a root became empty. Default: Alert in manual mode, Stop in automatic mode.
 13. "Copy from this folder" never becomes a deletion. If the chosen folder does not have the file, the choice is refused.
-14. Temporary files carry the mark of the computer and job that wrote them. The next synchronization of that job removes its own leftovers at once, and those of others only after a day, because another computer could still be writing them.
+14. Temporary files carry the mark of the computer and job that wrote them. The next synchronization of that job removes its own leftovers at once, unless a transfer can be continued with them, and those of others only after a day, because another computer could still be writing them.
 15. Old versions that go to a different folder get their final name only when they are complete. The original is removed or replaced after that.
+16. A copy gets its final name only after its contents are really stored. With *Verify every copied file*, which is on for new jobs, it is read back before that and its BLAKE3 checksum is compared. Reading back goes past the file cache, because the cache would only show what was meant to be written.
+17. An interrupted transfer is continued only if the original is the same version, and the unfinished file is still there and long enough. A checkpoint lists only parts that had reached the disk before. If anything is in doubt, the file is copied from the beginning.
+18. Connections to servers are encrypted. `http://` is accepted only for this computer. An SSH server must show the key that the user has confirmed; a different one is an error, not a question.
+19. A folder that is offered to other computers can only be used with the access code. Nothing outside it can be reached, not even through links, and with `--read-only` nothing can be changed.
 
 ## 5. Change detection and decisions
 
@@ -129,7 +149,7 @@ First sync: files are equal if size matches and times are within 2 seconds. If a
 |---|---|---|
 | Idle | No results | Analyzing |
 | Analyzing | Folders are being compared | Analyzed if only the analysis was requested, Waiting if there are questions, otherwise Synchronizing |
-| Analyzed | Results are ready for review | Synchronizing with exactly these results, or Analyzing again. Automatic runs always analyze again |
+| Analyzed | Results are ready for review | Synchronizing with exactly these results, or Analyzing again. Automatic runs always analyze again. Triggers by the clock wait for 15 minutes after the last look at the results |
 | Waiting | Synchronization was requested and goes on by itself once every question is answered | Synchronizing |
 | Synchronizing | Files are being copied and deleted | Finished, even if single files failed |
 | Finished | Done, with a summary | Analyzing |
@@ -139,13 +159,29 @@ First sync: files are equal if size matches and times are within 2 seconds. If a
 
 **When files change**
 
-The folders that exist are watched, in one-way mode only the source. A job starts when nothing more has happened for the chosen time.
+Implemented in `watch/`. Every job with this trigger has a guard with a thread of its own, so a server that does not answer holds up only its own job. The folders that exist are watched with everything in them, in one-way mode only the source.
+
+1. **Collect.** The operating system reports paths. Reports about OneSync's own files are dropped.
+2. **Wait.** The job goes on when nothing has changed for the chosen time: a short pause for *immediately* (2 seconds unless changed), otherwise the chosen minutes. If the changes never pause, it goes on after five times that time, but not before 30 seconds.
+3. **Judge.** Each path is compared with its record of the last synchronization. Only a real difference counts. Temporary files that are gone again, excluded files, and reports caused by synchronizing itself do not start anything.
+4. **Start.** The analysis sees everything that has happened until then. What changes during the run is collected for the next one. A job never runs twice at the same time.
 
 | Situation | Reaction |
 |---|---|
+| The job has never been synchronized | Nothing until the first change. The run after it synchronizes everything |
+| The results of an analysis are on the screen | Start. The analysis is made again |
+| Somebody has changed directions in these results and not synchronized yet | Wait for up to 15 minutes, and say so in the log. Another analysis would discard these choices |
+| Automatic synchronization is paused | Wait, and say so in the log |
+| A program is still writing a file | The file is left out and follows when it is closed, or has not been written for a minute. Everything else is synchronized |
+| A file is locked, or changes while it is copied | It is skipped, named in the log and tried again after 5 seconds, then in growing intervals up to an hour |
 | Another folder has never been synchronized and does not exist | Start; synchronization creates it |
-| Another folder was synchronized before and is missing | Wait, and say so once in the log |
-| A folder returns, or watching was interrupted | Compare once, because nobody saw what happened meanwhile |
+| Another folder was synchronized before and is missing, or the source is missing | Wait, and say so once in the log |
+| The run fails because of a connection, a full disk or missing rights | Again after 5, 10 and 20 minutes |
+| The watched folder was deleted, renamed or replaced | Noticed within 3 seconds (servers: 15), then watched again |
+
+**When reports can be missing.** Windows drops them if too many come at once, and nobody receives any while a drive is unplugged, the computer sleeps or OneSync is not running. In all these cases, and also every hour (*Also look for unnoticed changes*), the folders are quietly compared with the records. This reads only folder listings and starts the job only if something is different. It is a safety net: the reports remain the way changes are noticed. Folders that cannot report changes at all (SFTP, WebDAV, S3, OneSync on another computer, paths that contain the date) depend on it, which the log says once.
+
+**Why jobs did not start in version 1.1.0.** An automatic start was refused for 15 minutes after an analysis or any look at its results, so that the list would not change under somebody's eyes. This also applied to *When files change*. The refusal was not logged, and the job looked as if nothing had been noticed. Whoever set up a job, pressed *Analyze* and then changed a file to try it out was always in these 15 minutes. The other defects that were found on the way are listed in the [test report](04-test-report.md#defects-found-and-fixed).
 
 ## 6. Storage design
 
@@ -155,6 +191,8 @@ SQLite tables:
 |---|---|
 | `state(job, key, root, rel, folder, size, mtime, tag, version)` | One row per item and root. `key` is the path used for comparing, `rel` the real spelling. Roots with the same `version` hold the same contents |
 | `roots(job, root, identity)` | The place that the records of a root belong to |
+| `partial(job, root, key, temp, token, source, size, part, hashes)` | Checkpoints: which parts of an unfinished file have arrived |
+| `parts(job, root, key, size, mtime, tag, part, hashes)` | Checksums of the parts of large files on servers, so that next time only changed parts are sent |
 | `runs(job, started, finished, automatic, success, summary, ...)` | History and statistics |
 
 If a root points to a different place than its records, they are ignored, which turns the next run into a first sync without deletions. They are removed only when a synchronization starts, so correcting a mistyped path before that brings them back.
@@ -163,23 +201,24 @@ Settings live in `%APPDATA%\OneSync\settings.json`; a `--data-dir` switch or a `
 
 ## 7. Settings
 
-The options have a list of pages on the left: five for the program, then six for the job that is selected above them. Every page has a title, a sentence about its purpose, and framed groups.
+The options have a list of pages on the left: six for the program, then six for the job that is selected above them. Every page has a title, a sentence about its purpose, and framed groups.
 
 | Page | Groups |
 |---|---|
 | General | Language and localization; Application startup; Program; Notifications for automatic jobs |
 | User interface | Theme; List of results |
 | Event log | Where messages go; Detail |
+| Transfers | Speed limit; How files are copied; Special cases |
 | General actions | Commands; Variables |
 | Jobs and groups | Order of jobs; Groups |
 | Synchronization rules | Direction; What is passed on; Comparing; Copying |
-| Automatic synchronization | When something happens; At set times; Together with OneSync; Windows Task Scheduler |
+| Automatic synchronization | When something happens (with the pause before an immediate start and the interval for unnoticed changes); At set times; Together with OneSync; Windows Task Scheduler |
 | Filters | Rules, with a tab for the inclusion filter and one for the exclusion filter; Check a path; How the rules work together |
 | Old versions | When a file is deleted; When a file is replaced by a newer version |
 | Warnings and errors | Warnings; Errors; What the choices mean; Automatic retry; Several computers |
 | Custom actions | Which commands apply; Commands; Variables |
 
-The settings of a folder (Place or Removable drive; Network share; Connection) and the conditions of a filter rule have windows of their own, which are built in the same way.
+The settings of a folder (Place, Removable drive, Server, Storage or Other computer; Network share, Account or Key of the server; Connection) and the conditions of a filter rule have windows of their own, which are built in the same way.
 
 **Groups.** A group is a `<fieldset>` with its title as `<legend>`, so the title sits in the top border at the left. If a group holds several settings, a line below the title says what they have in common. One function (`group` in `ui/js/options.js`) and one set of rules in `ui/style.css` draw all of them. Frames are not nested. Within a group:
 
@@ -257,9 +296,10 @@ Not covered: languages written from right to left, which would need a mirrored l
 ## 11. Non-functional requirements
 
 - 100,000 files analyzed in seconds on local disk; the results table stays responsive.
-- Memory proportional to the number of items, never to file size.
+- Memory proportional to the number of items, never to file size. All buffers of a transfer together use at most an eighth of the free memory.
+- Speed is measured, not assumed: rules for choosing a way of copying need a measurement, or [05-transfer-engine.md](05-transfer-engine.md) says that there is none.
 - No telemetry. Network access only to storage the user configures.
-- The engine and the console program do not depend on Windows; Windows-only features are isolated behind `cfg(windows)`. Both compile for Linux, but have only been run on Windows.
+- The engine and the console program do not depend on Windows; Windows-only features are isolated behind `cfg(windows)`. Both compile for Linux and macOS, but have only been run on Windows.
 
 ## 12. Milestones
 
@@ -271,7 +311,7 @@ Not covered: languages written from right to left, which would need a mirrored l
 | 4 | Automation, tray, command line, Task Scheduler | Trigger tests | Done |
 | 5 | Settings in groups with explanations, two filter tabs with checking, languages | Every page and window checked in every language; tests for texts, saved settings and filters | Done |
 | 6 | Maximized window with a layout for every size, splash screen, settings in frames | Start and splash screen tried with the installed program; layout checked in seven sizes; every group on every page checked | Done |
-| 7 | Remote storage: SFTP, FTP/FTPS, WebDAV, S3-compatible | Same sync suite against live test servers | Next |
+| 7 | Transfer engine; remote storage: SFTP, WebDAV, S3-compatible, OneSync on another computer | Same sync suite against live test servers; a measurement for every choice | Done, FTP left out because it is usually not encrypted |
 | 8 | Packaging and user guide | Installer built and tried, also over an older version | Done |
 | Later | OAuth providers, Azure, MTP, Windows service, locked files, per-file encryption, more languages, user guide in other languages | | Open |
 
