@@ -1,5 +1,6 @@
 //! Integration with the operating system. Everything here runs only on request of the user.
 
+use crate::window::Area;
 use onesync_core::model::Job;
 use onesync_core::text;
 use std::path::{Path, PathBuf};
@@ -17,15 +18,17 @@ mod imp {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::System::Registry::{
         RegDeleteKeyValueW, RegDeleteTreeW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
     };
+    use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowPlacement, GetWindowRect, MessageBoxW, SetWindowPlacement, MB_ICONERROR, SW_HIDE,
-        WINDOWPLACEMENT,
+        GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, MessageBoxW, SetWindowPos, ShowWindow, MB_ICONERROR,
+        SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_OVERLAPPEDWINDOW,
     };
 
     /// Tell the user why the program cannot start.
@@ -35,44 +38,110 @@ mod imp {
         unsafe { MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_ICONERROR) };
     }
 
-    fn placement(w: &WebviewWindow) -> Option<(HWND, WINDOWPLACEMENT)> {
-        let window = w.hwnd().ok()?.0 as HWND;
-        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        // SAFETY: the window belongs to this program, and `p` states its own size.
-        (unsafe { GetWindowPlacement(window, &mut p) } != 0).then_some((window, p))
+    // SAFETY, for all functions about the window: it belongs to this program, and structures state
+    // their size.
+    fn handle(w: &WebviewWindow) -> Option<HWND> {
+        Some(w.hwnd().ok()?.0 as HWND)
     }
 
-    /// Left, top, right and bottom of the window when it is not maximized, whatever it is now.
-    pub fn window_place(w: &WebviewWindow) -> Option<[i32; 4]> {
-        let r = placement(w)?.1.rcNormalPosition;
-        Some([r.left, r.top, r.right, r.bottom])
-    }
-
-    /// Set this place for a window that is still hidden. If it is on a screen that is no longer
-    /// there, Windows moves it to one that is.
-    pub fn set_window_place(w: &WebviewWindow, [left, top, right, bottom]: [i32; 4]) {
-        let Some((window, mut p)) = placement(w) else { return };
-        p.rcNormalPosition = RECT { left, top, right, bottom };
-        p.showCmd = SW_HIDE as u32;
-        // SAFETY: as above.
-        unsafe { SetWindowPlacement(window, &p) };
-    }
-
-    /// Width and height that the content will have once the window is maximized.
-    pub fn maximized_size(w: &WebviewWindow) -> Option<(i32, i32)> {
-        let window = w.hwnd().ok()?.0 as HWND;
-        let (mut all, mut inside) = (RECT::default(), RECT::default());
+    /// The screen that a window is on, or the nearest one.
+    fn screen_of(window: HWND) -> MONITORINFO {
         let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        // SAFETY: as above; `screen` states its own size.
-        let known = unsafe {
-            GetWindowRect(window, &mut all) != 0
-                && GetClientRect(window, &mut inside) != 0
-                && GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut screen) != 0
+        // SAFETY: as above.
+        unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut screen) };
+        screen
+    }
+
+    /// The place of the window when it is neither maximized nor minimized, whatever it is now.
+    pub fn window_place(w: &WebviewWindow) -> Option<Area> {
+        let window = handle(w)?;
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        // SAFETY: as above.
+        if unsafe { GetWindowPlacement(window, &mut p) } == 0 {
+            return None;
+        }
+        // Windows counts it from the free part of the screen, everything else from the screen.
+        let (r, screen) = (p.rcNormalPosition, screen_of(window));
+        let (x, y) = (screen.rcWork.left - screen.rcMonitor.left, screen.rcWork.top - screen.rcMonitor.top);
+        Some([r.left + x, r.top + y, r.right + x, r.bottom + y])
+    }
+
+    /// For a window that is neither maximized nor minimized.
+    pub fn set_window_place(w: &WebviewWindow, [left, top, right, bottom]: Area) {
+        let Some(window) = handle(w) else { return };
+        // Twice, because a window that comes to a screen with another scaling changes its size.
+        for _ in 0..2 {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            // SAFETY: as above.
+            unsafe { SetWindowPos(window, std::ptr::null_mut(), left, top, right - left, bottom - top, flags) };
+        }
+    }
+
+    /// What title bar and borders add to the width and height of the content at a certain scaling.
+    pub fn frame(scale: f64) -> [i32; 2] {
+        let mut all = RECT::default();
+        // SAFETY: `all` is a rectangle that can be changed.
+        unsafe { AdjustWindowRectExForDpi(&mut all, WS_OVERLAPPEDWINDOW, 0, 0, (scale * 96.0).round() as u32) };
+        [all.right - all.left, all.bottom - all.top]
+    }
+
+    /// Whether it is really maximized, with the size that its screen has now. Also for a window that
+    /// is still hidden.
+    pub fn fills_screen(w: &WebviewWindow) -> bool {
+        let Some(window) = handle(w) else { return false };
+        let mut all = RECT::default();
+        // SAFETY: as above.
+        let (maximized, dpi) = unsafe {
+            GetWindowRect(window, &mut all);
+            (IsZoomed(window) != 0 && IsIconic(window) == 0, GetDpiForWindow(window))
         };
-        let free = screen.rcWork;
-        // The borders are outside the screen then. Only the title bar takes some of the space.
-        let title = (all.bottom - all.top - inside.bottom) - (all.right - all.left - inside.right);
-        known.then_some((free.right - free.left, free.bottom - free.top - title))
+        // The borders are outside the screen then.
+        let (free, border) = (screen_of(window).rcWork, frame(f64::from(dpi) / 96.0)[0] / 2);
+        let is = [all.left + border, all.top + border, all.right - border, all.bottom - border];
+        let wanted = [free.left, free.top, free.right, free.bottom];
+        // Borders are rounded at some scalings.
+        maximized && is.iter().zip(wanted).all(|(a, b)| (a - b).abs() <= 2)
+    }
+
+    /// Shows the window maximized. With a `place`, it comes to the screen of that before, and gets
+    /// it when the user restores it. The way there leads over the normal state.
+    pub fn maximize(w: &WebviewWindow, place: Option<Area>) {
+        let Some(window) = handle(w) else { return };
+        // SAFETY: as above.
+        unsafe {
+            if let Some(p) = place {
+                if IsZoomed(window) != 0 || IsIconic(window) != 0 {
+                    ShowWindow(window, SW_SHOWNORMAL);
+                }
+                set_window_place(w, p);
+            }
+            ShowWindow(window, SW_SHOWMAXIMIZED);
+        }
+    }
+
+    /// As long as it exists, the window cannot be seen, whatever happens to it. For Windows, it is
+    /// visible all the same, so the user gets to see only the result.
+    pub struct Curtain(Option<isize>);
+
+    impl Curtain {
+        pub fn new(w: &WebviewWindow) -> Self {
+            let curtain = Self(handle(w).map(|h| h as isize));
+            curtain.draw(1);
+            curtain
+        }
+
+        fn draw(&self, closed: i32) {
+            if let Some(window) = self.0 {
+                // SAFETY: as above, and the value has the size that is given.
+                unsafe { DwmSetWindowAttribute(window as HWND, DWMWA_CLOAK as u32, &raw const closed as _, 4) };
+            }
+        }
+    }
+
+    impl Drop for Curtain {
+        fn drop(&mut self) {
+            self.draw(0);
+        }
     }
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -229,12 +298,32 @@ mod imp {
     pub fn fatal(message: &str) {
         eprintln!("OneSync: {message}");
     }
-    pub fn window_place(_w: &WebviewWindow) -> Option<[i32; 4]> {
+    pub fn window_place(_w: &WebviewWindow) -> Option<Area> {
         None
     }
-    pub fn set_window_place(_w: &WebviewWindow, _place: [i32; 4]) {}
-    pub fn maximized_size(_w: &WebviewWindow) -> Option<(i32, i32)> {
-        None
+    pub fn set_window_place(w: &WebviewWindow, [left, top, right, bottom]: Area) {
+        let _ = w.set_position(tauri::PhysicalPosition::new(left, top));
+        let _ = w.set_size(tauri::PhysicalSize::new(right - left, bottom - top));
+    }
+    pub fn frame(_scale: f64) -> [i32; 2] {
+        [0; 2]
+    }
+    pub fn fills_screen(w: &WebviewWindow) -> bool {
+        w.is_maximized().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
+    }
+    pub fn maximize(w: &WebviewWindow, place: Option<Area>) {
+        let _ = w.show();
+        let _ = w.unminimize();
+        if let Some(p) = place {
+            set_window_place(w, p);
+        }
+        let _ = w.maximize();
+    }
+    pub struct Curtain;
+    impl Curtain {
+        pub fn new(_w: &WebviewWindow) -> Self {
+            Self
+        }
     }
     pub fn set_autostart(_on: bool) -> Reply<()> {
         let _ = program()?;

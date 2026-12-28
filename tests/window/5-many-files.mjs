@@ -10,7 +10,7 @@ export default async ({ ev, shot, key, type, click, sleep, waitFor, ok, state, r
   };
   await ready();
   await timed('analysis', 20000, () => click('#actions button', 'Analyze'), `document.querySelector('.state-text').textContent.startsWith('Analysis finished') && document.querySelectorAll('.tr').length > 5`);
-  const all = await ev(`document.querySelector('.tab').innerText.replace(/[^\\d,]/g, '')`);
+  const all = await ev(`document.querySelector('[data-tab="all"]').innerText.replace(/[^\\d,]/g, '')`);
   const rows = await ev(`document.querySelectorAll('.tr').length`);
   ok(`${all} entries, but only the visible rows are in the page`, rows < 100, rows);
   const scroller = `(() => { let e = document.querySelector('.tr'); while (!(e.scrollHeight > e.clientHeight + 50 && getComputedStyle(e).overflowY !== 'visible')) e = e.parentElement; return e; })()`;

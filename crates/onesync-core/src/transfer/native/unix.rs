@@ -105,16 +105,17 @@ pub fn copy_whole(from: &Path, to: &Path, expected: &Seen, buf: &mut Vec<u8>, ct
     if buf.len() as u64 != before.size || !after.same_version(&before) {
         return Err(Error::Stale(from.display().to_string()));
     }
-    let mut dst = File::options().read(true).write(true).create_new(true).open(to).map_err(|e| failed(e, to))?;
-    let done = dst
-        .write_all(buf)
-        .and_then(|()| dress(&dst, &before))
-        .and_then(|()| look(&dst));
-    match done {
-        Ok(seen) => Ok(Some(Whole { file: dst, seen })),
+    write_whole(to, buf, &before).map(Some).map_err(|e| failed(e, to))
+}
+
+/// Write a small file under a temporary name. Nothing is left of it if that fails.
+pub fn write_whole(to: &Path, data: &[u8], like: &Seen) -> io::Result<Whole> {
+    let mut dst = File::options().read(true).write(true).create_new(true).open(to)?;
+    match dst.write_all(data).and_then(|()| dress(&dst, like)).and_then(|()| look(&dst)) {
+        Ok(seen) => Ok(Whole { file: dst, seen }),
         Err(e) => {
             let _ = fs::remove_file(to);
-            Err(failed(e, to))
+            Err(e)
         }
     }
 }
@@ -245,11 +246,7 @@ impl PartFile {
     }
 
     pub fn create(path: &Path, size: u64) -> io::Result<()> {
-        let f = File::options().write(true).create(true).truncate(false).open(path)?;
-        if f.metadata()?.len() != size {
-            f.set_len(size)?;
-        }
-        Ok(())
+        File::options().write(true).create_new(true).open(path)?.set_len(size)
     }
 
     pub fn open_target(path: &Path, _unbuffered: bool) -> io::Result<Self> {

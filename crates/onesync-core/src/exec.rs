@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 pub enum OnFailure {
     Retry,
     Skip,
+    /// Leave it as it is. The job will start again because of it.
+    Later,
     Stop,
 }
 
@@ -41,7 +43,8 @@ pub trait Host: Sync {
     fn deleted(&self, root: usize, rel: &str);
     /// An operation on `items[index]` begins.
     fn started(&self, index: usize, item: &Item);
-    fn finished(&self, index: usize, progress: Progress, note: Option<Text>);
+    /// written is what the item looks like now where it was copied to.
+    fn finished(&self, index: usize, progress: Progress, note: Option<Text>, written: &[Written]);
     fn log(&self, text: Text);
     /// Something that only matters to somebody who wants to know everything.
     fn detail(&self, text: Text);
@@ -131,7 +134,7 @@ struct Run<'r> {
 }
 
 /// What an item looks like on a root after it was copied there.
-type Written = (usize, String, Entry);
+pub type Written = (usize, String, Entry);
 
 /// A complete copy of an item for one root.
 struct Copy<'r> {
@@ -313,8 +316,13 @@ impl<'r> Run<'r> {
                 used.entry((s, t)).or_insert(&self.routes[s][t]);
             }
         }
-        for r in used.values() {
-            self.x.host.detail(r.describe());
+        // The description names no folders, so several routes can have the same one.
+        let mut told: Vec<Text> = vec![];
+        for line in used.values().map(|r| r.describe()) {
+            if !told.contains(&line) {
+                self.x.host.detail(line.clone());
+                told.push(line);
+            }
         }
         let ranges: Vec<Range> = used.values().map(|r| r.files()).collect();
         // Careful at the beginning. Measuring shows soon enough if there is more to gain.
@@ -474,8 +482,13 @@ impl<'r> Run<'r> {
                     OnFailure::Retry if !e.is_permanent() => {}
                     OnFailure::Stop => {
                         self.save(item, &written);
-                        x.host.finished(i, Progress::Failed, Some(e.text()));
+                        x.host.finished(i, Progress::Failed, Some(e.text()), &written);
                         return Err(Error::Cancelled);
+                    }
+                    OnFailure::Later => {
+                        self.save(item, &written);
+                        x.host.finished(i, Progress::Skipped, Some(text!("note.later")), &written);
+                        return Ok(());
                     }
                     _ => {
                         failure = Some(e.text());
@@ -516,14 +529,14 @@ impl<'r> Run<'r> {
         }
         if failure.is_some() {
             c.failed.fetch_add(1, Relaxed);
-            return self.x.host.finished(i, Progress::Failed, failure);
+            return self.x.host.finished(i, Progress::Failed, failure, written);
         }
         if item.action == Action::DeleteAll {
             // Only once it is gone everywhere: until then the records prove that the remaining
             // copies are leftovers and not new files.
             self.book.gone(&item.key);
         }
-        self.x.host.finished(i, Progress::Done, None);
+        self.x.host.finished(i, Progress::Done, None, written);
     }
 
     fn save(&self, item: &Item, written: &[Written]) {

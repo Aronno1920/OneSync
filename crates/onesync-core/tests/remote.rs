@@ -5,6 +5,7 @@ mod servers;
 
 use onesync_core::config::DataDir;
 use onesync_core::db::Db;
+use onesync_core::direct::server::{Offer, Server};
 use onesync_core::engine::Engine;
 use onesync_core::error::{Error, Result};
 use onesync_core::model::*;
@@ -366,12 +367,131 @@ fn openssh_server() {
     synchronizes(sftp(&server, "~/other"));
 }
 
+/// A folder that OneSync itself offers.
+struct Direct {
+    dir: tempfile::TempDir,
+    server: Server,
+    said: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Direct {
+    fn start(read_only: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("offered")).unwrap();
+        std::fs::create_dir(dir.path().join("private")).unwrap();
+        let (server, said) = Self::serve(dir.path(), "127.0.0.1:0".parse().unwrap(), read_only);
+        Self { dir, server, said }
+    }
+    fn serve(dir: &std::path::Path, address: std::net::SocketAddr, read_only: bool) -> (Server, Arc<std::sync::Mutex<Vec<String>>>) {
+        let said = Arc::new(std::sync::Mutex::new(vec![]));
+        let offer = Offer { folder: dir.join("offered").to_str().unwrap().into(), address, read_only, new_code: false };
+        let say = { let said = said.clone(); Arc::new(move |t: onesync_core::Text| said.lock().unwrap().push(t.to_string())) };
+        (Server::start(&DataDir(dir.into()), offer, say).unwrap(), said)
+    }
+    fn at(&self, folder: &str) -> Location {
+        Location::Onesync { host: "127.0.0.1".into(), port: self.server.port(), folder: folder.into(), code: self.server.code() }
+    }
+}
+
+#[test]
+fn direct_transfer() {
+    let d = Direct::start(false);
+    let st = open(&d.at("/new"));
+    keeps_its_promises(&*st);
+    returns_what_it_got(&*st, Method::Parts);
+    assert!(st.free_space().unwrap() > 0);
+    synchronizes(d.at("other"));
+    assert_eq!(d.said.lock().unwrap()[0], "127.0.0.1 has connected");
+}
+
+/// Safety rules: nobody gets in without the access code, and nobody gets out of the folder.
+#[test]
+fn direct_transfer_stays_within_its_limits() {
+    let d = Direct::start(false);
+    let Location::Onesync { host, port, folder, code } = d.at("") else { unreachable!() };
+    let with = |code: String, folder: &str| {
+        storage::open(&Location::Onesync { host: host.clone(), port, folder: folder.into(), code }, chrono::Local::now()).map(|(st, _)| st)
+    };
+    // The secret of this server with the key of another one, and the other way round.
+    let other = Direct::start(false).server.code();
+    let mix = |a: &str, b: &str| {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as E, Engine as _};
+        E.encode([&E.decode(a).unwrap()[..32], &E.decode(b).unwrap()[32..]].concat())
+    };
+    for wrong in [mix(&other, &code), mix(&code, &other)] {
+        assert!(matches!(with(wrong, "").err(), Some(Error::AccessDenied(_))));
+    }
+    assert!(with("nonsense".into(), "").err().unwrap().to_string().contains("access code"));
+    assert_eq!(d.said.lock().unwrap().len(), 1, "only one got as far as the secret");
+    let place = d.dir.path().file_name().unwrap().to_str().unwrap();
+    for outside in ["..", "../private", "a/../../private"] {
+        let e = with(code.clone(), outside).err().unwrap().to_string();
+        assert!(!e.contains(place), "tells where the folder is: {e}");
+    }
+    let e = open(&d.at("")).read("not there", None, &Control::default()).err().unwrap().to_string();
+    assert!(e.contains("not there") && !e.contains(place), "{e}");
+    let st = with(code.clone(), &folder).unwrap();
+    std::fs::write(d.dir.path().join("private/secret"), "x").unwrap();
+    assert!(st.list("../private").is_err() && st.read("../private/secret", None, &Control::default()).is_err());
+    // A link inside leads out of it. Links to folders need no special rights on Windows.
+    let link = d.dir.path().join("offered").join("link");
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(d.dir.path().join("private")).output().unwrap().status.success());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(d.dir.path().join("private"), &link).unwrap();
+    assert_eq!(st.stat("link").unwrap().unwrap().kind, Kind::Special);
+    assert!(st.list("link").is_err() && st.delete_file("link/secret").is_err() && with(code, "link").is_err());
+    assert!(st.read("link/secret", None, &Control::default()).is_err());
+    assert!(d.dir.path().join("private/secret").exists());
+
+    let d = Direct::start(true);
+    std::fs::write(d.dir.path().join("offered/f"), "text").unwrap();
+    let (st, here) = (open(&d.at("")), Here::new());
+    here.put("new", b"new", 1);
+    let f = copy(&*st, "f", &here.st, "f", None).unwrap();
+    assert_eq!(here.get("f"), b"text");
+    for r in [
+        copy(&here.st, "new", &*st, "new", None).map(drop),
+        copy(&here.st, "new", &*st, "f", Some(&f)).map(drop),
+        st.delete_file("f"),
+        st.create_dir("d"),
+        st.rename("f", "g"),
+    ] {
+        assert!(matches!(r, Err(Error::AccessDenied(_))), "{r:?}");
+    }
+    assert_eq!(everything(&*st), BTreeMap::from([("f".to_string(), Some(b"text".to_vec()))]));
+}
+
+/// The server is started again while a job runs.
+#[test]
+fn direct_transfer_survives_a_restart() {
+    let mut d = Direct::start(false);
+    let (st, here, back) = (open(&d.at("")), Here::new(), Here::new());
+    here.put("a", b"1", 1);
+    copy(&here.st, "a", &*st, "a", None).unwrap();
+    let code = d.server.code();
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], d.server.port()));
+    // Something that nobody finished.
+    let temp = d.dir.path().join("offered").join(storage::temp_name("server, complete files"));
+    std::fs::write(&temp, "half").unwrap();
+    let port = Direct::start(false);
+    drop(std::mem::replace(&mut d.server, port.server));
+    std::thread::sleep(Duration::from_millis(300));
+    let (server, _) = Direct::serve(d.dir.path(), address, false);
+    assert_eq!(server.code(), code, "the access code stays");
+    copy(&*st, "a", &back.st, "a", None).unwrap();
+    copy(&here.st, "a", &*st, "b", None).unwrap();
+    assert_eq!(everything(&*st).len(), 2);
+    assert!(!temp.exists(), "cleaned up");
+}
+
 /// From every kind of server to every kind of server.
 #[test]
 fn between_servers() {
     let (ssh, plain) = (Sftp::start(Options::default()), Sftp::start(Options { posix: false, ..Default::default() }));
     let (web, objects) = (Webdav::start(webdav::Kind { ranges: true, times: true, ..Default::default() }), S3::start(Conditions::Heeded));
-    let all = [open(&sftp(&ssh, "a")), open(&sftp(&plain, "b")), open(&dav(&web, "/c")), open(&s3(objects.port, "d"))];
+    let direct = Direct::start(false);
+    let all = [open(&sftp(&ssh, "a")), open(&sftp(&plain, "b")), open(&dav(&web, "/c")), open(&s3(objects.port, "d")), open(&direct.at("e"))];
     let here = Here::new();
     let sizes = [5, 9 << 20];
     sizes.iter().for_each(|size| here.put(&size.to_string(), &data(*size), 1_650_000_000));
@@ -500,8 +620,8 @@ fn short_interruptions_do_not_matter() {
 #[test]
 fn large_uploads_continue() {
     const SIZE: usize = (48 << 20) + 5;
-    let (objects, ssh) = (S3::start(Conditions::Heeded), Sftp::start(Options::default()));
-    for location in [s3(objects.port, "x"), sftp(&ssh, "")] {
+    let (objects, ssh, direct) = (S3::start(Conditions::Heeded), Sftp::start(Options::default()), Direct::start(false));
+    for location in [s3(objects.port, "x"), sftp(&ssh, ""), direct.at("")] {
         let (here, st) = (Here::new(), open(&location));
         here.put("big", &data(SIZE), 1_650_000_000);
         let expected = here.st.list("").unwrap().remove(0);

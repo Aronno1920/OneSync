@@ -19,9 +19,14 @@ pub fn reader(path: &Path, unbuffered: bool) -> Result<Box<dyn PartReader>> {
 }
 
 /// Create a file with its full size, whose parts can then be written in any order, or continue
-/// with one that is there already.
-pub fn unfinished(path: &Path, meta: &Entry, unbuffered: bool) -> Result<Box<dyn Unfinished>> {
-    PartFile::create(path, meta.size).map_err(|e| failed(e, path))?;
+/// with one that must be there already.
+pub fn unfinished(path: &Path, meta: &Entry, unbuffered: bool, again: bool) -> Result<Box<dyn Unfinished>> {
+    if !again {
+        PartFile::create(path, meta.size).map_err(|e| failed(e, path))?;
+    } else if std::fs::metadata(path).map_err(|e| failed(e, path))?.len() != meta.size {
+        // Not the file that was begun.
+        return Err(Error::Stale(path.display().to_string().trim_start_matches(r"\\?\").into()));
+    }
     Ok(Box::new(LocalUnfinished { path: path.into(), like: meta.into(), unbuffered }))
 }
 
@@ -54,8 +59,17 @@ impl PartReader for LocalReader {
     }
 }
 
+/// Size of a request.
+fn most(unbuffered: bool, pace: &Pace) -> usize {
+    if unbuffered {
+        pace.unbuffered_slice()
+    } else {
+        pace.slice()
+    }
+}
+
 fn read(file: &PartFile, unbuffered: bool, mut at: u64, buf: &mut [u8], path: &Path, pace: &mut Pace) -> Result<()> {
-    for piece in buf.chunks_mut(pace.slice()) {
+    for piece in buf.chunks_mut(most(unbuffered, pace)) {
         fill(file, unbuffered, at, piece, path)?;
         at += piece.len() as u64;
         pace.moved(piece.len())?;
@@ -113,7 +127,7 @@ impl LocalWriter {
 
 impl PartWriter for LocalWriter {
     fn write_part(&mut self, _number: usize, mut at: u64, data: &[u8], pace: &mut Pace) -> Result<()> {
-        for piece in data.chunks(pace.slice()) {
+        for piece in data.chunks(most(self.unbuffered, pace)) {
             self.write(at, piece).map_err(|e| failed(e, &self.path))?;
             at += piece.len() as u64;
             pace.moved(piece.len())?;

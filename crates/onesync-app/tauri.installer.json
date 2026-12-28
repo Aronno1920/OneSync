@@ -3,6 +3,12 @@
   "bundle": {
     "useLocalToolsDir": true,
     "resources": { "../../target/release/onesync-cli.exe": "onesync-cli.exe" },
-    "windows": { "nsis": { "installerHooks": "./installer-hooks.nsh", "languages": ["English", "German", "Spanish"] } }
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "./installer-hooks.nsh",
+        "languages": ["English", "German", "Spanish"]
+      }
+    }
   }
 }

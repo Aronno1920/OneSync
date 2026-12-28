@@ -104,7 +104,7 @@ export function createTable(app) {
       onclick: () => sortBy(sort),
     }, h('span', { class: 'ellipsis' }, sort === 'status' ? '' : t(COLUMN[sort])), view.sort === sort && icon(view.descending ? 'down' : 'up', 'tiny'));
     const side = (i) => h('div', { class: 'th side', title: rootName(i) },
-      h('span', { class: 'ellipsis' }, `${i + 1}  ${shortPlace(rootName(i))}`),
+      h('b', { class: 'badge' }, i + 1), h('span', { class: 'ellipsis' }, shortPlace(rootName(i))),
       // With more folders there is only room for the names. The View menu sorts as well.
       two() && h('span', { class: 'sorts' }, cell('size'), cell('time')));
     const dir = cell('direction', 'center');
@@ -112,9 +112,9 @@ export function createTable(app) {
     if (two()) head.append(side(0), dir, side(1));
     else head.append(dir, ...app.roots().map((_, i) => side(i)));
     $('table').style.setProperty('--sides', two()
-      ? 'minmax(170px,1fr) 92px minmax(170px,1fr)'
-      : `92px repeat(${Math.max(count(), 1)}, minmax(190px,1fr))`);
-    $('table').style.setProperty('--least', two() ? '0' : `${34 + 200 + 92 + 190 * count()}px`);
+      ? 'minmax(190px,1fr) 100px minmax(190px,1fr)'
+      : `100px repeat(${Math.max(count(), 1)}, minmax(190px,1fr))`);
+    $('table').style.setProperty('--least', two() ? '0' : `${44 + 200 + 100 + 190 * count()}px`);
   }
 
   function renderSide(r, i) {

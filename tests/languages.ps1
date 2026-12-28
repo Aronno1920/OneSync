@@ -1,8 +1,10 @@
-# Changing the language, keeping it between starts, and a walk through every window in every
-# language. "qps-ploc" is an artificial language that makes texts longer and shows which ones
+# Changing the language, keeping it between starts, and a walk through every window in one or more
+# languages. "qps-ploc" is an artificial language that makes texts longer and shows which ones
 # do not come from the files in "locales".
-#   languages.ps1 [codes]    walks through these languages only
-param([string[]]$Codes)
+#   languages.ps1            walks through the artificial language only
+#   languages.ps1 -All       walks through all languages as well (takes more than an hour)
+#   languages.ps1 [codes]    walks through these languages and does nothing else
+param([string[]]$Codes, [switch]$All)
 . "$PSScriptRoot\common.ps1"
 $cli = "$bin\onesync-cli.exe"
 
@@ -10,10 +12,20 @@ function Invoke-Window([string]$Script) {
     $p = Start-TestApp '-m'
     try { Invoke-WindowScript $Script } finally { Stop-TestApp $p }
 }
-function Get-Texts([string]$Code) { [IO.File]::ReadAllText("$root\locales\$Code.json") | ConvertFrom-Json }
+function Get-Texts([string]$Code) {
+    $texts = [IO.File]::ReadAllText("$root\locales\$Code.json") | ConvertFrom-Json
+    # The file of a region contains only what differs from the general language.
+    if (-not $texts.'cli.title') {
+        $general = Get-Texts ($Code -replace '-.*')
+        foreach ($p in $texts.PSObject.Properties) { $general | Add-Member $p.Name $p.Value -Force }
+        $texts = $general
+    }
+    $texts
+}
 
 if (-not $Codes) {
-    $Codes = @('qps-ploc') + (Get-ChildItem "$root\locales\*.json" | ForEach-Object BaseName | Where-Object { $_ -ne 'en' })
+    $Codes = @('qps-ploc')
+    if ($All) { $Codes += Get-ChildItem "$root\locales\*.json" | ForEach-Object BaseName | Where-Object { $_ -ne 'en' } }
 
     '-- choose a language'
     Reset-WindowFolders

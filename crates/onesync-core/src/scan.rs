@@ -88,7 +88,11 @@ pub fn scan(
     let work = Mutex::new(Work { todo: vec![String::new()], ..Default::default() });
     let changed = Condvar::new();
     let list = |dir: &str| match &tree {
-        Some(t) => Ok(t.lock().remove(dir).unwrap_or_default()),
+        // A folder that is missing there could not be read. Asking for it alone tells why.
+        Some(t) => match t.lock().remove(dir) {
+            Some(list) => Ok(list),
+            None => st.list(dir),
+        },
         None => st.list(dir),
     };
     let run = || {

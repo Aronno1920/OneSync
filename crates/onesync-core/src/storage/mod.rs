@@ -5,6 +5,7 @@
 
 mod http;
 pub mod local;
+pub mod onesync;
 pub mod s3;
 pub mod sftp;
 pub mod webdav;
@@ -13,7 +14,7 @@ use crate::error::{Error, Result};
 use crate::model::Location;
 use crate::text;
 use crate::transfer::facts::Place;
-use crate::transfer::parts::{Layout, PartReader, PartWriter};
+use crate::transfer::parts::{Buffer, Layout, PartReader, PartWriter};
 use crate::transfer::{limit::Limiter, meter::Meter};
 use crate::vars;
 use parking_lot::{Condvar, Mutex};
@@ -289,6 +290,11 @@ pub trait Storage: Send + Sync {
         }
     }
 
+    /// Checksum of a file, if the storage can calculate it by itself.
+    fn hash(&self, _rel: &str, _version: Option<&Entry>, _ctl: &Control) -> Result<Option<blake3::Hash>> {
+        Ok(None)
+    }
+
     /// Real path, when the root is reachable through the operating system.
     fn local_path(&self, _rel: &str) -> Option<PathBuf> {
         None
@@ -414,6 +420,12 @@ pub fn open(location: &Location, now: chrono::DateTime<chrono::Local>) -> Result
                 path_style: *path_style,
             })?)
         }
+        Location::Onesync { host, port, folder, code } => Arc::new(onesync::OneSyncStorage::open(onesync::Server {
+            host: host.trim().into(),
+            port: *port,
+            folder: vars::expand_path(folder, now)?,
+            code: code.clone(),
+        })?),
         // Not even the one with encryption offers a safe way to check what has arrived.
         Location::Ftp { .. } => return Err(Error::other(text!("error.not_supported", place = location.display()))),
     };
@@ -488,6 +500,9 @@ pub fn checksum(st: &dyn Storage, rel: &str, ctl: &Control) -> Result<blake3::Ha
 
 /// The same for a certain version. It is found faster if the size is known.
 pub fn checksum_of(st: &dyn Storage, rel: &str, version: Option<&Entry>, ctl: &Control) -> Result<blake3::Hash> {
+    if let Some(h) = st.hash(rel, version, ctl)? {
+        return Ok(h);
+    }
     let mut hash = blake3::Hasher::new();
     let mut data = Tap::uncounted(st.read(rel, version, ctl)?.data, ctl);
     let mut buf = vec![0u8; 256 * 1024];

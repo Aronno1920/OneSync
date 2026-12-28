@@ -127,6 +127,12 @@ function password(obj, name) {
 
 const unit = (key) => h('span', { class: 'unit' }, t(key));
 
+/** One of these numbers, or another one that is set already. `label` puts it into words. */
+function among(obj, name, options, label) {
+  const all = options.includes(obj[name]) ? options : [...options, obj[name]].sort((a, b) => (a ?? 0) - (b ?? 0));
+  return select(obj, name, all.map((n) => [n, label(n)]));
+}
+
 /** A period in minutes that can be switched off (null). */
 function period(key, obj, name, options, initial) {
   const all = options.includes(obj[name]) || obj[name] === null ? options : [...options, obj[name]].sort((a, b) => a - b);
@@ -419,9 +425,7 @@ const APP_PAGES = {
     group('interface.results', toggle('interface.show_root', s, 'show_root_in_path'), toggle('interface.collapse_path', s, 'collapse_path')),
   ],
   log: ({ s }) => [
-    group('log.output',
-      dependent(toggle('log.show', s, 'show_log'), setting('log.items', number(s, 'log_items', 50, 10000))),
-      dependent(toggle('log.to_file', s, 'log_to_file'), setting('log.max_size', [number(s, 'log_max_mb', 1, 1000), unit('unit.mb')]))),
+    group('log.output', dependent(toggle('log.show', s, 'show_log'), setting('log.items', number(s, 'log_items', 50, 10000)))),
     radios('log.level', s, 'log_level', ['verbose', 'brief', 'warning', 'error'].map((v) => [v, `log.level.${v}`])),
   ],
   transfers: ({ s }) => transfersPage(s.transfers),
@@ -450,12 +454,13 @@ function transfersPage(x) {
       dependent(toggle('transfers.limit', limit, 'on'),
         setting('transfers.limit.rate', [number(limit, 'kb_per_sec', 16, 100000000), unit('unit.kb_per_second')]),
         toggle('transfers.limit.timed', timed, 'on', update), period)),
-    radios('transfers.way', x, 'way', ['automatic', 'system', 'parts', 'stream'].map((v) => [v, `transfers.way.${v}`])),
-    group('transfers.amount',
+    group('transfers.how',
+      setting('transfers.way', select(x, 'way', ['automatic', 'system', 'parts', 'stream'].map((v) => [v, t(`transfers.way.${v}`)]))),
       setting('transfers.files', select(x, 'files', amounts([1, 2, 4, 8, 16, 32]))),
       setting('transfers.parts', select(x, 'parts', amounts([1, 2, 4, 8, 16]))),
       setting('transfers.part_mb', select(x, 'part_mb', amounts([1, 4, 8, 16, 32, 64], (n) => `${n} ${t('unit.mb')}`)))),
-    group('transfers.more', toggle('transfers.resume', x, 'resume'), toggle('transfers.clone', x, 'clone'), toggle('transfers.unbuffered', x, 'unbuffered')),
+    group('transfers.more', toggle('transfers.resume', x, 'resume'), toggle('transfers.clone', x, 'clone'),
+      setting('transfers.cache', select(x, 'cache', [['automatic', t('transfers.automatic')], ['use', t('transfers.cache.use')], ['around', t('transfers.cache.around')]]))),
   ];
 }
 
@@ -603,9 +608,18 @@ function automationPage({ job }) {
   };
   drawTask();
 
+  const onChange = period('automatic.on_change', a, 'on_change_min', [0, 1, 2, 5, 10, 30, 60], 1);
+  const seconds = (n) => (n % 60 ? t('time.seconds', { n }) : minutes(n / 60));
+  const settle = setting('automatic.settle', among(a, 'settle_sec', [1, 2, 3, 5, 10, 15, 30, 60], seconds));
+  // Any other choice is a pause itself.
+  const drawSettle = () => { settle.hidden = !!a.on_change_min; };
+  onChange.addEventListener('change', drawSettle);
+  drawSettle();
+
   return [
     group('automatic.events',
-      period('automatic.on_change', a, 'on_change_min', [0, 1, 2, 5, 10, 30, 60], 1),
+      dependent(onChange, settle,
+        setting('automatic.compare', among(a, 'compare_min', [null, 5, 15, 30, 60, 120, 240, 480, 720, 1440], (m) => (m === null ? t('time.never') : minutes(m))))),
       period('automatic.on_idle', a, 'on_idle_min', [1, 5, 10, 15, 30, 60, 120], 10),
       toggle('automatic.on_device', a, 'on_device')),
     group('automatic.times',
@@ -618,8 +632,14 @@ function automationPage({ job }) {
 
 // ---------------------------------------------------------------- window
 
-/** Show the options. `jobId` selects a job; `page` a page of it. */
-export async function showOptions(profile, jobId, page, view = {}) {
+/** What stands in front of the name of each page. */
+const PAGE_ICONS = {
+  general: 'gear', interface: 'screen', log: 'list', transfers: 'transfer', actions: 'command', jobs: 'layers',
+  rules: 'both', automatic: 'clock', filters: 'filter', versions: 'versions', handling: 'warning', job_actions: 'command',
+};
+
+/** Show the options. `jobId` selects a job; `page` a page of it; `spot` is where the window was. */
+export async function showOptions(profile, jobId, page, view = {}, spot = {}) {
   const d = {
     s: clone(profile.settings),
     order: profile.jobs.map((j) => j.id),
@@ -640,7 +660,7 @@ export async function showOptions(profile, jobId, page, view = {}) {
     return s;
   };
   function draw() {
-    const item = (id) => h('button', { type: 'button', 'data-page': id, class: id === shown ? 'active' : '', 'aria-current': id === shown ? 'page' : undefined, title: t(`page.${id}.about`), onclick: () => { shown = id; draw(); } }, t(`page.${id}`));
+    const item = (id) => h('button', { type: 'button', 'data-page': id, class: id === shown ? 'active' : '', 'aria-current': id === shown ? 'page' : undefined, title: t(`page.${id}.about`), onclick: () => { shown = id; draw(); } }, icon(PAGE_ICONS[id]), h('span', {}, t(`page.${id}`)));
     nav.replaceChildren(h('h3', {}, t('options.application')), ...Object.keys(APP_PAGES).map(item),
       ...(d.order.length ? [h('h3', {}, t('options.job')), jobSelect(), ...Object.keys(JOB_PAGES).map(item)] : []));
     const app = APP_PAGES[shown];
@@ -671,7 +691,7 @@ export async function showOptions(profile, jobId, page, view = {}) {
   }
   const result = await dialog(t('options.title'), h('div', { class: 'options' }, nav, body),
     [[t('button.cancel'), null], [t('button.apply'), 'apply'], [t('button.ok'), 'ok', 'primary']],
-    { cls: 'large', before: async (r) => {
+    { cls: 'large', spot, before: async (r) => {
       if (!r) return true;
       const language = languageCode();
       if (!(await save())) return false;
@@ -681,7 +701,7 @@ export async function showOptions(profile, jobId, page, view = {}) {
       return false;
     } });
   // Every text of this window belongs to the old language, so start it afresh.
-  if (result === 'apply') await showOptions(base, current, shown, view);
+  if (result === 'apply') await showOptions(base, current, shown, view, spot);
 }
 
 // ---------------------------------------------------------------- folder settings
@@ -737,6 +757,13 @@ export async function configureFolder(job, root) {
         setting('folder.prefix', text(l, 'prefix', { placeholder: 'backup/documents' }), { below: true }),
         toggle('folder.path_style', l, 'path_style')),
       group('folder.group.account', setting('folder.access_key', text(l, 'access_key')), setting('folder.secret_key', password(l, 'secret_key'))));
+  } else if (l.type === 'onesync') {
+    body.push(
+      group('folder.group.offer',
+        setting('folder.host', text(l, 'host', { autofocus: true, placeholder: 'office-pc' }), { below: true }),
+        setting('folder.offer_port', number(l, 'port', 1, 65535)),
+        setting('folder.code', password(l, 'code'), { below: true }),
+        setting('folder.offered', text(l, 'folder', { placeholder: 'documents' }), { below: true })));
   } else {
     body.push(
       group('folder.group.place', setting('folder.path', text(l, 'path', { autofocus: true }), { below: true }),

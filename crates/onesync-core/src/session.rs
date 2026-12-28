@@ -4,7 +4,7 @@ use crate::actions;
 use crate::db::RunRecord;
 use crate::engine::Engine;
 use crate::error::{Error, Result};
-use crate::exec::{Counters, Executor, Host, OnFailure};
+use crate::exec::{Counters, Executor, Host, OnFailure, Written};
 use crate::filter::FilterSet;
 use crate::i18n::{Long, Text};
 use crate::locks;
@@ -17,11 +17,12 @@ use crate::transfer::checkpoint::{version_of, Partial};
 use crate::transfer::limit::Limiter;
 use crate::transfer::retry;
 use crate::versioning::Reason;
+use crate::watch::system::is_being_written;
 use chrono::{DateTime, Local};
 use parking_lot::{Condvar, Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,18 @@ impl Message {
     }
 }
 
+/// How a run ended, for whoever may start the job again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Done,
+    /// Somebody did not want it.
+    Stopped,
+    Failed {
+        /// The reason may be gone after a while.
+        passing: bool,
+    },
+}
+
 /// A plan together with everything needed to carry it out.
 pub struct Prepared {
     pub job: Job,
@@ -113,6 +126,17 @@ pub struct Session {
     pub sync_started: Mutex<Option<Instant>>,
     /// Last time the user looked at or changed the plan.
     reviewed: Mutex<Option<Instant>>,
+    /// Last time the user made a choice of their own in the plan.
+    decided: Mutex<Option<Instant>>,
+    /// Files that are in use are left for later instead of waiting for them.
+    careful: AtomicBool,
+    /// Those files: the folder of the job and the path.
+    later: Mutex<Vec<(usize, String)>>,
+    /// Somebody has asked the job to stop.
+    stopped: AtomicBool,
+    /// Set by failures, with whether one of the reasons may be gone after a while.
+    trouble: Mutex<Option<bool>>,
+    end: Mutex<End>,
     /// Decisions made "for all" and error classes whose retries are used up.
     remembered: Mutex<HashMap<ErrorClass, OnFailure>>,
     asking: Mutex<()>,
@@ -123,6 +147,25 @@ pub struct Session {
 
 /// How long an open plan holds back automatic runs after the last interaction.
 const REVIEW_TIME: Duration = Duration::from_secs(15 * 60);
+
+/// A failure that has to do with something else going on right now.
+fn may_pass(e: &Error) -> bool {
+    matches!(e, Error::DeviceNotFound(_) | Error::Network(_) | Error::AccessDenied(_) | Error::Locked(_) | Error::DiskFull(_))
+}
+
+/// Somebody is working on the file: it is in use, has changed since the analysis or is gone.
+fn is_in_flux(e: &Error) -> bool {
+    matches!(e, Error::Locked(_) | Error::Stale(_) | Error::NotFound(_))
+}
+
+/// The file that is behind an item: the original, or the one whose deletion is passed on.
+fn whose(i: &Item) -> (usize, String) {
+    let root = match i.action {
+        Action::CopyFrom(s) => s,
+        _ => i.sides.iter().position(|s| s.state == SideState::Deleted).unwrap_or(0),
+    };
+    (root, i.sides[root].rel.clone().unwrap_or_else(|| i.rel.clone()))
+}
 
 /// Two files, each with the number of its folder.
 type Pair = ((usize, String), (usize, String));
@@ -143,6 +186,12 @@ impl Session {
             activity: Mutex::default(),
             sync_started: Mutex::new(None),
             reviewed: Mutex::new(None),
+            decided: Mutex::new(None),
+            careful: AtomicBool::new(false),
+            later: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            trouble: Mutex::new(None),
+            end: Mutex::new(End::Done),
             remembered: Mutex::new(HashMap::new()),
             asking: Mutex::new(()),
             first_error_reported: Mutex::new(false),
@@ -157,6 +206,15 @@ impl Session {
     pub fn is_under_review(&self) -> bool {
         self.state() == State::Analyzed && self.reviewed.lock().is_some_and(|t| t.elapsed() < REVIEW_TIME)
     }
+    /// The user has recently changed the plan on the screen but not carried it out. Another
+    /// analysis would throw these choices away.
+    pub fn is_being_decided(&self) -> bool {
+        self.state() == State::Analyzed && self.decided.lock().is_some_and(|t| t.elapsed() < REVIEW_TIME)
+    }
+    /// How the last run ended, and the files that it left for later.
+    pub fn end(&self) -> (End, Vec<(usize, String)>) {
+        (*self.end.lock(), self.later.lock().clone())
+    }
     pub fn is_automatic(&self) -> bool {
         *self.automatic.lock()
     }
@@ -168,7 +226,7 @@ impl Session {
     }
 
     /// Reserve the session for a run. `false` when it is busy.
-    pub(crate) fn begin(&self, goal: Goal, automatic: bool, limiter: &Arc<Limiter>) -> bool {
+    pub(crate) fn begin(&self, goal: Goal, automatic: bool, careful: bool, limiter: &Arc<Limiter>) -> bool {
         let mut state = self.state.lock();
         if state.is_active() {
             return false;
@@ -177,6 +235,11 @@ impl Session {
         let fresh = goal == Goal::Analyze || automatic || *state != State::Analyzed;
         *state = if fresh { State::Analyzing } else { State::Synchronizing };
         *self.automatic.lock() = automatic;
+        self.careful.store(careful, Relaxed);
+        self.stopped.store(false, Relaxed);
+        self.later.lock().clear();
+        *self.trouble.lock() = None;
+        *self.decided.lock() = None;
         *self.ctl.write() = Arc::new(Control::limited(limiter.clone()));
         *self.counters.write() = Arc::new(Counters::default());
         self.remembered.lock().clear();
@@ -204,6 +267,7 @@ impl Session {
     }
 
     pub fn stop(&self) {
+        self.stopped.store(true, Relaxed);
         self.control().cancel();
         self.answered.notify_all();
     }
@@ -275,6 +339,9 @@ impl Session {
             m.warning
         };
         self.touch();
+        if self.state() == State::Analyzed {
+            *self.decided.lock() = Some(Instant::now());
+        }
         if let Some(class) = warning {
             if choice == Choice::Exclude {
                 self.exclude(class);
@@ -319,6 +386,7 @@ impl Session {
             Ok(g) => g,
             Err(e) => {
                 self.note(eng, LogLevel::Error, e);
+                *self.end.lock() = End::Failed { passing: true };
                 self.finish(eng, State::Failed);
                 return false;
             }
@@ -339,6 +407,13 @@ impl Session {
                 (State::Failed, false)
             }
         };
+        let trouble = *self.trouble.lock();
+        *self.end.lock() = match &result {
+            Ok(_) if failed == 0 => End::Done,
+            Err(Error::Cancelled) if self.stopped.load(Relaxed) => End::Stopped,
+            Ok(_) | Err(Error::Cancelled) => End::Failed { passing: trouble.unwrap_or(false) },
+            Err(e) => End::Failed { passing: may_pass(e) },
+        };
         if result.as_ref().is_ok_and(|synced| !synced) {
             self.finish(eng, state);
             return success;
@@ -358,10 +433,12 @@ impl Session {
                 .sum()
         });
         let undecided = self.prepared.read().as_ref().map_or(0, |p| p.plan.undecided());
+        let later = self.later.lock().len();
         let summary = match &result {
             Err(e) => e.text(),
             Ok(_) if failed > 0 => text!("run.problems", n = failed),
             Ok(_) if undecided > 0 => text!("run.unresolved", n = undecided),
+            Ok(_) if later > 0 => text!("run.later", n = later),
             Ok(_) => text!("run.success"),
         };
         let finished = Local::now();
@@ -373,7 +450,7 @@ impl Session {
             bytes_processed = Long(bytes_processed),
             bytes = Long(bytes),
         );
-        if success && undecided == 0 {
+        if success && undecided == 0 && later == 0 {
             eng.log.add(LogLevel::Brief, line);
         } else {
             let level = if success { LogLevel::Brief } else { LogLevel::Warning };
@@ -587,6 +664,9 @@ impl Session {
             plan = plan::build(&scans, &records, &caps, &rules, &filters, &|_, _, _, _| None);
         }
         ctl.check()?;
+        if self.careful.load(Relaxed) {
+            self.set_aside(&mut plan, &roots, &ctl);
+        }
         let leftovers = scans
             .iter()
             .enumerate()
@@ -595,6 +675,32 @@ impl Session {
             .map(|(i, rel, _)| (i, rel.clone()))
             .collect();
         Ok(Prepared { job: job.clone(), plan, rules, roots, identities, missing_roots, leftovers, now })
+    }
+
+    /// Take files out of the plan that programs are still writing. A copy would be incomplete,
+    /// even if it is made without an error.
+    fn set_aside(&self, plan: &mut Plan, roots: &[SharedStorage], ctl: &Control) {
+        let from = |i: &Item| match i.action {
+            Action::CopyFrom(s) if i.kind == Kind::File => Some((s, i.sides[s].rel.clone()?)),
+            _ => None,
+        };
+        let copies: Vec<(usize, (usize, String))> =
+            plan.items.iter().enumerate().filter_map(|(n, i)| Some((n, from(i)?))).collect();
+        let found = Mutex::new(Vec::new());
+        at_once(&copies, roots, |(n, (s, rel))| {
+            let path = roots[*s].local_path(rel).filter(|_| ctl.check().is_ok());
+            if path.is_some_and(|p| is_being_written(&p)) {
+                found.lock().push((*n, (*s, rel.clone())));
+            }
+        });
+        for (n, file) in found.into_inner() {
+            let i = &mut plan.items[n];
+            (i.action, i.proposed) = (Action::Nothing, Action::Nothing);
+            (i.question, i.dest_newer) = (None, false);
+            i.status = ItemStatus::Excluded;
+            i.note = Some(text!("note.being_written"));
+            self.later.lock().push(file);
+        }
     }
 
     /// Find out which files with equal sizes have equal contents. No answer means that nobody
@@ -761,6 +867,7 @@ impl Session {
         drop(guard);
         drop(state);
         *self.reviewed.lock() = Some(Instant::now());
+        *self.decided.lock() = Some(Instant::now());
         self.touch();
         Ok(refused)
     }
@@ -858,15 +965,45 @@ impl Session {
             Some((i, line)) => (Some(i), line),
             None => (None, text!("log.job", job = job.name.as_str(), text = e)),
         };
-        let note = |what: Text| {
-            eng.log.add(LogLevel::Error, line.clone());
-            self.post(LogLevel::Error, what, None, vec![], None);
-        };
         let ctl = self.control();
         let one_at_a_time = self.asking.lock();
         if ctl.is_cancelled() {
             return OnFailure::Stop;
         }
+        if let Some(i) = item.filter(|_| self.careful.load(Relaxed) && is_in_flux(e)) {
+            // Waiting here would hold up all other files.
+            self.later.lock().push(whose(i));
+            return OnFailure::Later;
+        }
+        if item.is_none() && self.careful.load(Relaxed) && matches!(e, Error::DeviceNotFound(_) | Error::NotFound(_)) {
+            // Whoever has started the job also notices when the folder is back.
+            return OnFailure::Skip;
+        }
+        let decision = self.decide(eng, job, item, line, what, e, attempt, one_at_a_time);
+        if matches!(decision, OnFailure::Skip | OnFailure::Stop) {
+            let mut trouble = self.trouble.lock();
+            *trouble = Some(trouble.unwrap_or(false) || may_pass(e));
+        }
+        decision
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide(
+        &self,
+        eng: &Engine,
+        job: &Job,
+        item: Option<&Item>,
+        line: Text,
+        what: Text,
+        e: &Error,
+        attempt: u32,
+        one_at_a_time: parking_lot::MutexGuard<()>,
+    ) -> OnFailure {
+        let ctl = self.control();
+        let note = |what: Text| {
+            eng.log.add(LogLevel::Error, line.clone());
+            self.post(LogLevel::Error, what, None, vec![], None);
+        };
         if item.is_some() {
             if let Some(d) = self.remembered.lock().get(&e.class()).copied() {
                 if d != OnFailure::Retry || attempt <= 1 {
@@ -1049,12 +1186,16 @@ impl Host for Running<'_> {
         *self.session.activity.lock() = text.clone();
         self.eng.log.job(LogLevel::Verbose, &self.job.name, text);
     }
-    fn finished(&self, index: usize, progress: Progress, note: Option<Text>) {
+    fn finished(&self, index: usize, progress: Progress, note: Option<Text>, written: &[Written]) {
         if let Some(p) = self.session.prepared.write().as_mut() {
             let i = &mut p.plan.items[index];
             i.progress = progress;
             if note.is_some() {
                 i.note = note;
+            }
+            for (root, rel, entry) in written {
+                let side = &mut i.sides[*root];
+                (side.rel, side.entry, side.state) = (Some(rel.clone()), Some(entry.clone()), SideState::Synced);
             }
         }
         self.session.touch();

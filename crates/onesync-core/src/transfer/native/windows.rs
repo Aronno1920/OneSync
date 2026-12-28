@@ -286,20 +286,23 @@ pub fn copy_whole(from: &Path, to: &Path, expected: &Seen, buf: &mut Vec<u8>, ct
     if buf.len() as u64 != before.size || !after.same_version(&before) {
         return Err(Error::Stale(from.display().to_string().trim_start_matches(r"\\?\").into()));
     }
+    write_whole(to, buf, &before).map(Some).map_err(|e| failed(e, to))
+}
+
+/// Write a small file under a temporary name. Nothing is left of it if that fails.
+pub fn write_whole(to: &Path, data: &[u8], like: &Seen) -> io::Result<Whole> {
     let mut dst = File::options()
         .write(true)
         .create_new(true)
         .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
         .share_mode(SHARE_ALL)
-        .open(to)
-        .map_err(|e| failed(e, to))?;
-    let done = dst.write_all(buf).and_then(|()| dress(&dst, &before)).and_then(|()| look(&dst));
-    match done {
-        Ok(seen) => Ok(Some(Whole { file: dst, seen })),
+        .open(to)?;
+    match dst.write_all(data).and_then(|()| dress(&dst, like)).and_then(|()| look(&dst)) {
+        Ok(seen) => Ok(Whole { file: dst, seen }),
         Err(e) => {
             drop(dst);
             let _ = std::fs::remove_file(to);
-            Err(failed(e, to))
+            Err(e)
         }
     }
 }
@@ -486,13 +489,9 @@ impl PartFile {
         File::options().access_mode(GENERIC_READ).share_mode(SHARE_ALL).custom_flags(flags).open(path).map(Self)
     }
 
-    /// Create the file for the parts with its full size, or open one that has it already.
+    /// Create the file for the parts with its full size.
     pub fn create(path: &Path, size: u64) -> io::Result<()> {
-        let f = File::options().write(true).create(true).truncate(false).share_mode(SHARE_ALL).open(path)?;
-        if f.metadata()?.len() != size {
-            f.set_len(size)?;
-        }
-        Ok(())
+        File::options().write(true).create_new(true).share_mode(SHARE_ALL).open(path)?.set_len(size)
     }
 
     pub fn open_target(path: &Path, unbuffered: bool) -> io::Result<Self> {

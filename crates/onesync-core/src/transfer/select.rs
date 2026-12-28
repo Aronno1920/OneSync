@@ -6,7 +6,7 @@
 use super::adaptive::Range;
 use super::facts::{Machine, Medium, Place};
 use crate::i18n::Text;
-use crate::model::{Transfers, Way};
+use crate::model::{Cache, Transfers, Way};
 use crate::text;
 use serde::Serialize;
 
@@ -52,6 +52,8 @@ pub const LARGE: u64 = 32 * MB;
 const WORTH_RESUMING: u64 = 16 * MB;
 /// Some providers accept no more, and every part has to be recorded.
 pub const MOST_PARTS: u64 = 10_000;
+/// Size of a part that is read and written past the cache of the operating system.
+const UNBUFFERED_PART: u64 = 32 * MB;
 /// The share of the free memory that all buffers together may use.
 const MEMORY_SHARE: u64 = 8;
 
@@ -122,7 +124,7 @@ impl Route {
             Method::Whole
         } else if native && self.is_on_one_server() {
             Method::System
-        } else if self.can_split() && size > if native { 0 } else { self.part_size(size) } {
+        } else if self.can_split() && size > if native { 0 } else { self.part_size(size, false) } {
             // A server needs extra requests to put a file together, so one part is none.
             Method::Parts
         } else if native {
@@ -133,13 +135,19 @@ impl Route {
     }
 
     fn with(&self, method: Method, size: u64) -> Choice {
-        let part = self.part_size(size);
+        let unbuffered = size >= LARGE
+            && match self.wish.cache {
+                Cache::Automatic => self.is_native() && !self.is_network(),
+                Cache::Use => false,
+                Cache::Around => true,
+            };
+        let part = self.part_size(size, unbuffered);
         let checkpoint = method == Method::Parts && self.wish.resume && size >= WORTH_RESUMING;
         Choice {
             method,
             workers: if method == Method::Parts { self.workers(size, part) } else { 1 },
             part,
-            unbuffered: self.wish.unbuffered && size >= LARGE,
+            unbuffered,
             // Copying again within one computer takes little time, and nobody expects half a
             // file there after stopping a job.
             checkpoint,
@@ -147,8 +155,10 @@ impl Route {
         }
     }
 
-    fn part_size(&self, size: u64) -> u64 {
+    fn part_size(&self, size: u64, unbuffered: bool) -> u64 {
         let wanted = match self.wish.part_mb {
+            // Without a cache that collects them, small requests make a disk wait.
+            0 if unbuffered && self.is_native() => UNBUFFERED_PART,
             0 => self.from.part.max(self.to.part).max(4 * MB),
             n => n.clamp(1, 1024) * MB,
         };
@@ -310,7 +320,7 @@ mod tests {
         let mut r = route(disk(Medium::Flash, "a"), disk(Medium::Flash, "b"));
         r.wish = Transfers { way: Way::System, ..Default::default() };
         assert_eq!((r.choose(10).method, r.choose(GB).method), (Method::System, Method::System));
-        r.wish = Transfers { way: Way::Parts, parts: 7, part_mb: 3, unbuffered: true, ..Default::default() };
+        r.wish = Transfers { way: Way::Parts, parts: 7, part_mb: 3, cache: Cache::Around, ..Default::default() };
         let c = r.choose(GB);
         assert_eq!((c.method, c.workers, c.part, c.unbuffered), (Method::Parts, 7, 3 * MB, true));
         // An empty file has no parts, and a simple server knows no system copy.
@@ -335,6 +345,16 @@ mod tests {
         assert!(r(&ssd, &ssd).choose(GB).workers > r(&ssd, &hdd).choose(GB).workers);
         assert_eq!(r(&ssd, &usb).choose(GB).workers, 1);
         assert!(r(&ssd, &share("n", "a")).mixes() && !r(&ssd, &hdd).mixes());
+    }
+
+    #[test]
+    fn large_files_on_disks_go_past_the_cache_in_large_requests() {
+        let local = route(disk(Medium::Unknown, "a"), disk(Medium::Unknown, "b"));
+        let c = local.choose(GB);
+        assert_eq!((c.unbuffered, c.workers, c.part), (true, 2, 32 * MB));
+        assert!(!local.choose(LARGE - 1).unbuffered && local.choose(LARGE - 1).part == 4 * MB);
+        let c = route(disk(Medium::Unknown, "a"), share("n", "a")).choose(GB);
+        assert_eq!((c.unbuffered, c.part), (false, 4 * MB));
     }
 
     #[test]

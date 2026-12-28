@@ -2,7 +2,7 @@
 
 use onesync_core::db::Db;
 use onesync_core::error::{Error, Result};
-use onesync_core::model::{SpeedLimit, Transfers, Way};
+use onesync_core::model::{Cache, SpeedLimit, Transfers, Way};
 use onesync_core::storage::local::LocalStorage;
 use onesync_core::storage::{self, Caps, Control, Entry, Kind, Opened, Storage, Unfinished, TEMP_SUFFIX};
 use onesync_core::transfer::checkpoint::Checkpoints;
@@ -60,14 +60,14 @@ fn every_way_makes_the_same_copy() {
     }
     let mut seen = std::collections::HashSet::new();
     for way in [Way::Automatic, Way::System, Way::Parts, Way::Stream] {
-        for (verify, unbuffered) in [(true, false), (false, true)] {
-            let r = route(&src, &dst, Transfers { way, unbuffered, part_mb: 3, ..Default::default() }, verify);
+        for (verify, cache) in [(true, Cache::Use), (false, Cache::Around), (true, Cache::Automatic)] {
+            let r = route(&src, &dst, Transfers { way, cache, part_mb: 3, ..Default::default() }, verify);
             for size in sizes {
                 let name = size.to_string();
                 seen.insert(r.choose(size as u64).method);
                 let ctl = Control::default();
                 let e = copy(&src, &dst, &r, &name, &ctl).unwrap();
-                let what = format!("{way:?} {size} {verify} {unbuffered}");
+                let what = format!("{way:?} {size} {verify} {cache:?}");
                 assert!(std::fs::read(b.path().join(&name)).unwrap() == data(size), "{what}");
                 assert_eq!(e.mtime, src.stat(&name).unwrap().unwrap().mtime, "{what}");
                 assert_eq!(Some(e), dst.stat(&name).unwrap(), "{what}: what it says is what is there");
@@ -212,11 +212,27 @@ fn damaged_remains_are_replaced() {
     let arrived = kept.hashes.iter().flatten().count() as u64 * kept.part;
     assert_eq!(i.go_on(&i.expected, true), SIZE as u64 - arrived + kept.part, "the damaged part once more");
 
-    // Somebody has deleted the remains.
-    let i = interrupted();
-    let kept = i.db.partials("job").unwrap().remove(0);
-    std::fs::remove_file(i.b.path().join(&kept.temp)).unwrap();
-    assert_eq!(i.go_on(&i.expected, false), SIZE as u64);
+}
+
+/// Safety rule: a copy never gets holes because its remains are gone.
+#[test]
+fn remains_that_are_gone_are_not_missed() {
+    // Deleted, cut off, or deleted by somebody who has left another file there.
+    for what in 0..3 {
+        let i = interrupted();
+        let kept = i.db.partials("job").unwrap().remove(0);
+        let path = i.b.path().join(&kept.temp);
+        if what == 1 {
+            std::fs::File::options().write(true).open(&path).unwrap().set_len(kept.part / 2).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        if what == 2 {
+            std::fs::create_dir(&path).unwrap();
+        }
+        assert_eq!(i.go_on(&i.expected, false), SIZE as u64, "{what}");
+        assert!(what == 2 || leftovers(&local(i.b.path())).is_empty());
+    }
 }
 
 /// Safety rule: parts of two versions are never mixed.

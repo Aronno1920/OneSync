@@ -1,0 +1,46 @@
+/* Design tokens. Every color, size and distance of the interface comes from here.
+   The colors follow from the icon of the program: deep teal for OneSync itself, amber for
+   what needs the user. Everything else says what happens to a file:
+   green arrives, blue has changed, red goes away. */
+:root {
+  color-scheme: light;
+
+  /* surfaces, from the back to the front */
+  --canvas: #f1f5f5; --surface: #fff; --sunken: #f6f9f9; --raised: #fff;
+  --line: #d9e1e2; --line-soft: #e9eeef; --line-control: #bcc8ca; --hover: #edf3f3; --press: #e0e9e9; --lighter: rgb(255 255 255 / 35%);
+  /* words */
+  --text: #16252a; --dim: #55666a;
+  /* OneSync */
+  --accent: #0b6b6d; --accent-hover: #095759; --accent-press: #074748; --on-accent: #fff; --accent-soft: #ddefee; --accent-ink: #0a5b5d; --ring: #0b6b6d;
+  /* what happens to a file */
+  --good: #1a7441; --good-soft: #e2f3e8; --info: #235fa4; --info-soft: #e5eefa; --bad: #b9281f; --bad-soft: #fcebe9; --bad-hover: #9c1f17;
+  --warn: #845000; --warn-soft: #fff4dc; --warn-line: #f0ce8b; --amber: #f3a21d; --on-amber: #2c1a00;
+  /* the list of jobs */
+  --side: #0c3f42; --side-text: #f2f8f8; --side-dim: #a5c6c6; --side-hover: rgb(255 255 255 / 7%); --side-active: rgb(255 255 255 / 15%); --side-tile: rgb(255 255 255 / 9%); --side-line: transparent; --side-thumb: rgb(140 170 172 / 45%);
+  --side-accent: #7fe0da; --side-good: #86dfa8; --side-bad: #ffa59c;
+
+  --shadow-1: 0 1px 2px rgb(16 42 46 / 6%); --shadow-2: 0 8px 28px rgb(16 42 46 / 18%), 0 1px 3px rgb(16 42 46 / 10%); --shadow-3: 0 24px 64px rgb(8 30 34 / 30%);
+  --veil: rgb(8 30 34 / 46%); --thumb: #b9c6c8; --thumb-hover: #93a4a7;
+
+  /* type. Windows brings these fonts, and with them the letters of every language. */
+  --font: "Segoe UI Variable Text", "Segoe UI", "Nirmala UI", system-ui, sans-serif; --font-title: "Segoe UI Variable Display", "Segoe UI Semibold", "Segoe UI", "Nirmala UI", system-ui, sans-serif; --mono: "Cascadia Mono", Consolas, monospace;
+  --t-small: 12px; --t-body: 13px; --t-label: 14px; --t-section: 15px; --t-heading: 18px; --t-title: 22px;
+
+  /* distances in steps of four, heights of controls, corners */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px;
+  --control: 32px; --control-large: 36px; --control-small: 28px;
+  --r-small: 5px; --r-control: 7px; --r-card: 11px; --r-dialog: 14px;
+  --quick: 120ms ease-out;
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --canvas: #101718; --surface: #182122; --sunken: #141c1d; --raised: #202b2d;
+  --line: #2d3a3c; --line-soft: #243032; --line-control: #47585b; --hover: #223032; --press: #2a3a3c; --lighter: rgb(255 255 255 / 6%);
+  --text: #e5eded; --dim: #9db0b3;
+  --accent: #46b8b3; --accent-hover: #5fcac5; --accent-press: #7ad6d2; --on-accent: #04201f; --accent-soft: #17403f; --accent-ink: #86dcd7; --ring: #6fd3ce;
+  --good: #71cf95; --good-soft: #17362a; --info: #8dbcf5; --info-soft: #1b3048; --bad: #ff978c; --bad-soft: #442320; --bad-hover: #ffb0a7;
+  --warn: #f6c068; --warn-soft: #3a2d13; --warn-line: #6b5423; --amber: #f3a21d; --on-amber: #2c1a00;
+  --side: #0b2a2c; --side-line: transparent;
+  --shadow-1: none; --shadow-2: 0 8px 28px rgb(0 0 0 / 55%), 0 0 0 1px rgb(255 255 255 / 4%); --shadow-3: 0 24px 64px rgb(0 0 0 / 65%);
+  --veil: rgb(0 0 0 / 60%); --thumb: #425356; --thumb-hover: #5b6f73;
+}

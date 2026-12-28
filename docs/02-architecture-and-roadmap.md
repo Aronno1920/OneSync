@@ -10,7 +10,7 @@ These requirements of the owner are as mandatory as synchronization itself, and 
 | Every group is a frame with its title in the border and looks the same on all pages | [7](#7-settings) |
 | Inclusion and exclusion filters are separate tabs with a documented order of precedence | [8](#8-filters) |
 | Every text can be translated, and the language can be changed while the program runs | [9](#9-languages) |
-| The program starts maximized, and its layout fits every window size | [10](#10-window) |
+| The program always opens maximized, and its layout fits every window size | [10](#10-window) |
 | A small animated splash screen is shown until the window is ready | [10](#10-window) |
 | bdSpark is named as the developer | [10](#10-window) |
 
@@ -49,6 +49,8 @@ crates/onesync-core    engine library
   config      load, save, import, export
   i18n        languages and texts
   secret      credential protection
+  activation  ID of the computer and activation keys of OneSync Pro
+  edition     the ten days of the free edition
   vars        path variables and custom action variables
   filter      pattern matching and filter evaluation
   storage/    Storage trait and providers: local, SFTP, WebDAV, S3, OneSync on another computer
@@ -68,7 +70,7 @@ crates/onesync-core    engine library
   actions     commands before, after and on error
   locks       one synchronization per folder and per job at a time
   db          sync state and statistics
-  log         event log in memory and as a file
+  log         event log in memory and in a database of its own
   session     one job's run: analyze, review, synchronize
   schedule    triggers by the clock and by events
   watch/      the trigger *When files change*
@@ -77,6 +79,7 @@ crates/onesync-core    engine library
 crates/onesync-app     desktop shell: splash screen, window, tray, Explorer menu, Task Scheduler
 crates/onesync-cli     the same engine without a window
 crates/onesync-bench   measures ways of transferring files, not delivered
+crates/onesync-keys    makes activation keys, not delivered
 ui/                    front end
 locales/               all texts, one file per language
 tests/                 tests of the finished programs, through their real windows and files
@@ -195,13 +198,15 @@ SQLite tables:
 | `parts(job, root, key, size, mtime, tag, part, hashes)` | Checksums of the parts of large files on servers, so that next time only changed parts are sent |
 | `runs(job, started, finished, automatic, success, summary, ...)` | History and statistics |
 
+The event log has a database of its own, `onesync-log.db`, so that it never holds up the records: `log(id, time, level, text)` with one row per message and the time in Unix milliseconds. A thread of its own writes the messages in groups, 100 ms after the first one at the latest. If the database cannot be written, the window says so once, jobs go on, and the messages wait for the next attempt. By decision of the owner, there is no limit for its size and no text file. *Open event log* writes all messages into a temporary text file and opens that. `-lf` puts the database into another folder.
+
 If a root points to a different place than its records, they are ignored, which turns the next run into a first sync without deletions. They are removed only when a synchronization starts, so correcting a mistyped path before that brings them back.
 
 Settings live in `%APPDATA%\OneSync\settings.json`; a `--data-dir` switch or a `OneSyncData` folder next to the program (portable mode) overrides this.
 
 ## 7. Settings
 
-The options have a list of pages on the left: six for the program, then six for the job that is selected above them. Every page has a title, a sentence about its purpose, and framed groups.
+The options have a list of pages on the left: six for the program, then six for the job that is selected above them. Every page has a title, a sentence about its purpose, and framed groups. The window takes four fifths of the height that the main window has for it, and people can move it by its title.
 
 | Page | Groups |
 |---|---|
@@ -262,21 +267,26 @@ The order of the rules within a list has no influence.
 
 ## 9. Languages
 
-- **Texts are data.** `locales/<code>.json` holds all texts of one language under keys such as `general.language`. The program code contains keys only. English, German, Spanish and Bengali are included.
-- **Choice.** *Same as Windows* is the default. The setting is saved with the others and applies at once to windows, menus, notifications, the notification area, the Explorer menu, and the console program.
-- **Translated when shown.** The engine passes texts as a key with values. Log lines in the window and entries of the history therefore change their language too. The log file keeps the words of the time when it was written.
-- **Fallback.** A text that a translation lacks appears in English. An unknown language becomes English, and a regional one such as `de-AT` becomes the general one.
+- **Texts are data.** `locales/<code>.json` holds all texts of one language under keys such as `general.language`. The program code contains keys only. 45 languages are included: the 44 of Allway Sync, and Bengali.
+- **Regions.** A file such as `de-AT.json` or `en-GB.json` contains only what differs from `de.json` or `en.json`: another format for long numbers, or another spelling.
+- **Two names.** `language.name` is the name in the language itself and appears in the options. `language.english` is the English name, by which the list in the options is sorted, in the order of Allway Sync. By decision of the owner, there is no *Language* menu.
+- **Choice.** By decision of the owner, English is the default, whatever language Windows uses. The language that somebody chooses is saved and used from then on, also at the next start. *Same as Windows* is one of the choices. The setting is saved with the others and applies at once to windows, menus, notifications, the notification area, the Explorer menu, and the console program.
+- **Translated when shown.** The engine passes texts as a key with values. Log lines in the window and entries of the history therefore change their language too. The database of the event log keeps the words of the time when they were written.
+- **Fallback.** A text that a translation lacks appears in English. An unknown language becomes English, and a region without a file, such as `de-CH`, becomes the general language. Windows has other codes for some languages; `ALIASES` in `i18n.rs` assigns them, for example `zh-TW` to `zh-Hant`.
+- **Right to left.** For Arabic and Hebrew, the window is mirrored. `style.css` uses the logical directions (`inline-start` instead of `left`), and the exceptions are at its end. The first folder stays on the left and the second one on the right, in the cards as well as in the list; otherwise the arrows and *Copy left to right* would be wrong. In these two files, every placeholder stands between the invisible characters U+2068 and U+2069, so that a path inside a sentence keeps its order.
 - **Plural forms** are entries with one text per form (`one`, `few`, `other` and so on, as Unicode defines them for the language), chosen by the value `n`.
 - **Longer texts.** Rows wrap and grow, and shortened names have a tooltip. The hidden language `qps-ploc` makes every text 40 % longer and puts marks around it. A test walks through all windows with it, in the usual and in the smallest window size, and reports texts that are cut off, overlap or do not come from `locales`.
 
 **Adding a language:**
 
-1. Copy `locales/en.json` to `locales/<code>.json`, for example `fr.json`, and translate the texts. Keep the keys and everything in `{ }`. `language.name` is the name of the language in that language.
+1. Copy `locales/en.json` to `locales/<code>.json`, for example `sq.json`, and translate the texts. Keep the keys and everything in `{ }`. `language.name` is the name of the language in that language, and `language.english` the English one.
 2. Give entries with `one` and `other` the plural forms that the language needs.
 3. Run `cargo test -p onesync-core --test language`. It names every entry that is missing, unknown or has different values.
-4. Build. The language appears in the options by itself. `tests\languages.ps1 fr` then checks all windows for texts that do not fit.
+4. Build. The language appears in the options by itself. `tests\languages.ps1 sq` then checks all windows for texts that do not fit. The same script with `-All` does so for every language.
 
-Not covered: languages written from right to left, which would need a mirrored layout; messages that Windows itself provides, such as the reason of a file error and the dialog for choosing a folder, which use the language of Windows; and the user guide, which is in English only. The installer speaks English, German and Spanish.
+`uz-Cyrl.json` was converted letter by letter from `uz-Latn.json`. A correction in one of them belongs in both.
+
+Not covered: messages that Windows itself provides, such as the reason of a file error and the dialog for choosing a folder, which use the language of Windows; and the user guide, which is in English only. The installer speaks English, German and Spanish.
 
 ## 10. Window
 
@@ -284,14 +294,43 @@ Not covered: languages written from right to left, which would need a mirrored l
 - **Motion.** The arrows also move where animations are switched off in Windows, as is usual over Remote Desktop, because they show that something is happening. Only fading in and out is left out there.
 - **No splash screen** appears when OneSync starts hidden, when it is running already, and when WebView2 is missing, because then there is a message to read.
 - **Nothing gets lost during the start.** If OneSync is opened again, a folder is chosen in the Explorer menu or a job is named with `-setcur_job`, this takes effect as soon as the window is ready, even if it was going to stay hidden.
-- **Start.** The window opens maximized every time and leaves the taskbar free. If OneSync starts hidden, as at logon, this happens when the window is opened for the first time. The page has its final size and color before the window is shown, so nothing jumps or flashes.
-- **After that, the window belongs to the user.** Restored, moved or resized, it stays that way until OneSync ends, also after it was minimized or hidden. The title bar is that of Windows, with the buttons to minimize, to maximize or restore, and to close.
-- **Size when restored.** The last size and position are kept for the next session. If that place is no longer on a screen, Windows moves the window to one.
+- **Always maximized.** The window opens maximized every time and leaves the taskbar free: when OneSync starts, when it is started again while it is running, and when it is opened from the notification area or from the Explorer menu. What it looked like before does not matter, and neither does the place that was saved. The first time, it opens on the screen with the mouse pointer, where the splash screen is too, and later on the screen that it is on.
+- **Only `window.rs` decides about that,** and it asks Windows, not Tauri. A hidden window that is supposed to be maximized is not maximized yet, but Tauri already says so. Up to version 1.3.2, OneSync relied on that answer and left the rest to chance. Now it gives the command itself, checks that the window really covers the free part of its screen, and tries again if not. For the same reason, `tauri.conf.json` contains neither size nor position nor state of the window.
+- **Complete from the first moment.** The page gets its final size while OneSync is still starting. If the window has to change before it can be seen, Windows holds it back until that is done (`DWMWA_CLOAK`), so nothing jumps or flashes.
+- **After that, the window belongs to the user.** Restored, moved or resized, it stays that way until it is opened again. The title bar is that of Windows, with the buttons to minimize, to maximize or restore, and to close.
+- **Size when restored.** If the user has changed the size or position, both are kept for the next session, in `%APPDATA%\app.onesync.desktop\.window-state.json`. They only matter when the window is restored. It then always is completely on its screen, whatever the file contains. Without a usable place, it gets three quarters of the screen.
 - **Layout.** The list of files gets all the space that the other parts leave, and draws only the rows that are visible. The smallest window is 860 × 560 pixels. There, buttons lose their words before paths lose their space. Lists and long pages scroll; the window as a whole does not.
-- **Options** grow up to 1120 × 900 pixels, so that most pages fit without scrolling.
+- **Options** grow up to 1160 × 1040 pixels, so that most pages fit without scrolling.
+- **Appearance.** `ui/tokens.css` defines every color, font size, corner and shadow and the usual distances and heights, once for light and once for dark colors. `ui/style.css` uses them and contains no colors of its own, apart from small pictures such as the arrow of a list. *Like Windows* is resolved in `applyTheme` in `ui/js/main.js`.
+- **Every color has one job,** and follows from the program icon: deep teal is OneSync itself (main button, selection, list of jobs); amber is a decision that the user has to make, and nothing else; green arrives, blue has changed, red goes away or has failed. A sign or a word always says the same as the color. All combinations of text and background have a contrast of at least 4.5 to 1.
+- **Icons** are drawn in one style on a grid of 20 × 20 in `ui/js/util.js`. Fonts are those of Windows. Nothing is loaded from anywhere else.
 - **Developer.** *About OneSync*, the splash screen and the properties of both programs take the name from `authors` in `Cargo.toml`. The installer and the list of programs in Windows take it from `tauri.conf.json` and `installer-hooks.nsh`.
+- **Installation** for all users in `Program Files`, with icons on the desktop and in the start menu (`installMode` in `tauri.installer.json`). Jobs, settings and activation stay with each Windows user. Up to version 1.3.0, OneSync was installed for one user in `AppData\Local`. `installer-hooks.nsh` replaces such a copy: it ends the old program, removes its files, icons and entry in Windows, and directs *Start at logon*, the Explorer menu and the tasks in Task Scheduler to the new place. A task that Windows changes only with the password of the user keeps the old `onesync-cli.exe`, and a copy with a `OneSyncData` folder is left alone.
 
-`tests/release.ps1` checks the splash screen, the start, the time after it and the name of the developer with the finished program, `tests/window/10-sizes.mjs` the layout from 860 × 560 to 3840 × 2097. A test in `splash.rs` measures whether the words on the splash screen fit in every language and at every scaling.
+`tests/opening.ps1` checks the splash screen and every way to open the window with a copy of the program, also while OneSync is in use on the computer. `tests/release.ps1` does the same with the finished program, and checks the name of the developer. `tests/window/10-sizes.mjs` checks the layout from 860 × 560 to 3840 × 2097. A test in `splash.rs` measures whether the words on the splash screen fit in every language and at every scaling.
+
+### Free edition and Pro activation
+
+Without an activation key, OneSync works for ten days from its first start on a computer (`edition.rs`).
+
+- **Afterwards, no job starts any more:** by hand, automatically, with `onesync-cli` (exit code 2) or for other computers with `--serve`. `Engine::start` refuses it, so no way around the window helps. What is running at that moment may finish, except that `--serve` ends within a minute; interrupted transfers go on later.
+- **Everything else works:** the window, jobs, settings, export, history and old versions. No file is touched or locked.
+- **People are told:** the days left are at the end of the menu bar. When they are over, the window for the activation opens by itself, and instead of a job. If the window is hidden, a notification appears, and the event log says so in any case.
+- **Counting:** the first start and the latest moment seen are kept in `free-edition.txt` in the folder of the settings and in the registry (`HKCU\Software\bdSpark\OneSync free edition`). The earlier start counts, so deleting one of them or setting the clock back changes nothing. A record that was edited or comes from another computer does not count. Whoever deletes both begins again; without a server, this cannot be prevented. Both places belong to the Windows user, so each user of a computer has ten days.
+- **Wrong clock:** if the clock was once far in the future, the days are used up. An activation key helps then.
+- **Tests:** the test copy counts in an entry of its own (`ONESYNC_TEST_COPY` while building). `onesync-keys --free-edition <days> <folder>` pretends an earlier start.
+
+*Help > Pro activation* works without any connection. It shows the Computer Hardware ID and checks an activation key.
+
+- **Computer Hardware ID:** 16 digits, made with a one-way function from the number that the manufacturer stored in the computer (SMBIOS). It stays the same when Windows is installed again. If the manufacturer stored only a placeholder, the number that Windows gave itself during its installation is used instead.
+- **Activation key:** a signature (Ed25519) over the ID, 104 characters in 13 groups. It is valid for one computer, for all users of it, and without a time limit. Uppercase and lowercase, spaces, dashes and line breaks do not matter.
+- **The program contains only the public key** (`PUBLIC_KEY` in `activation.rs`), which cannot make activation keys. The private key is needed for that.
+- **General activation key:** one short key, chosen by the owner, is valid on every computer. The sources and the program contain only its fingerprint (`GENERAL_KEY` in `activation.rs`), so it cannot be read there. It must not be written into the sources, the tests or this documentation. It cannot be withdrawn from versions already delivered: whoever knows it can activate them. A new version can contain another one, or none; then computers activated with the old one need a new key.
+- **Storage:** `activation.txt` in the folder of the settings. The key is checked every time, so a copied file does not activate another computer. It is not part of exported settings.
+- **What Pro changes:** the ten days no longer matter, and *About OneSync* says "OneSync Pro". There is no other difference.
+- **Where to get a license:** the window asks people to send the ID to the developer. It has no link, by decision of the owner.
+
+Whoever changes the program itself can remove the check, as with every check that works off-line.
 
 ## 11. Non-functional requirements
 
@@ -313,7 +352,8 @@ Not covered: languages written from right to left, which would need a mirrored l
 | 6 | Maximized window with a layout for every size, splash screen, settings in frames | Start and splash screen tried with the installed program; layout checked in seven sizes; every group on every page checked | Done |
 | 7 | Transfer engine; remote storage: SFTP, WebDAV, S3-compatible, OneSync on another computer | Same sync suite against live test servers; a measurement for every choice | Done, FTP left out because it is usually not encrypted |
 | 8 | Packaging and user guide | Installer built and tried, also over an older version | Done |
-| Later | OAuth providers, Azure, MTP, Windows service, locked files, per-file encryption, more languages, user guide in other languages | | Open |
+| 9 | New appearance: one set of colors, sizes and icons for all windows | All window tests pass unchanged; pictures of the real window looked at in light, dark and Arabic; contrast measured | Done |
+| Later | OAuth providers, Azure, MTP, Windows service, locked files, per-file encryption, user guide and installer in all languages | | Open |
 
 ## 13. Risks
 
@@ -322,5 +362,7 @@ Not covered: languages written from right to left, which would need a mirrored l
 | Data loss from a wrong decision | Pure planner with exhaustive tests; the rules in section 4 |
 | OAuth providers need registered app credentials | Cannot be created by the build; deferred until the owner registers them |
 | Case-only name differences between systems | Keys are folded when any root is case-insensitive; collisions are reported and skipped |
-| Translations sound odd or are misleading | German, Spanish and Bengali were not reviewed by native speakers. Corrections only need the JSON file |
+| Translations sound odd or are misleading | No translation was reviewed by a native speaker. Corrections only need the JSON file |
+| The private key for activation keys gets lost or known | It is outside the source folder. The owner keeps a copy in a safe place. A new pair of keys needs a new version of OneSync and new activation keys for everybody |
+| The general activation key gets known | Give it only to people you trust, and customers a key for their own computer. Another general key needs a new version of OneSync |
 | Unsigned installer triggers SmartScreen | Code-signing certificate required from the owner |

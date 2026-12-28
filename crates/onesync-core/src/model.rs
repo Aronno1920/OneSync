@@ -46,9 +46,8 @@ pub struct AppSettings {
     pub show_root_in_path: bool,
     pub collapse_path: bool,
     pub show_log: bool,
+    /// Lines of the event log in the window. The database keeps all of them.
     pub log_items: usize,
-    pub log_to_file: bool,
-    pub log_max_mb: u64,
     pub log_level: LogLevel,
     pub transfers: Transfers,
     pub actions: CustomActions,
@@ -57,7 +56,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            language: crate::i18n::SYSTEM.into(),
+            language: crate::i18n::FALLBACK.into(),
             theme: Theme::System,
             start_at_logon: false,
             close_to_tray: true,
@@ -67,9 +66,7 @@ impl Default for AppSettings {
             show_root_in_path: false,
             collapse_path: false,
             show_log: true,
-            log_items: 500,
-            log_to_file: true,
-            log_max_mb: 10,
+            log_items: 100,
             log_level: LogLevel::Brief,
             transfers: Transfers::default(),
             actions: CustomActions::default(),
@@ -93,8 +90,7 @@ pub struct Transfers {
     pub part_mb: u64,
     /// Share data between files on the same volume where the file system can do that.
     pub clone: bool,
-    /// Go around the file cache of the operating system for large files.
-    pub unbuffered: bool,
+    pub cache: Cache,
     /// Continue interrupted transfers over a network or to removable drives.
     pub resume: bool,
     pub limit: SpeedLimit,
@@ -108,7 +104,7 @@ impl Default for Transfers {
             parts: 0,
             part_mb: 0,
             clone: true,
-            unbuffered: false,
+            cache: Cache::Automatic,
             resume: true,
             limit: SpeedLimit::default(),
         }
@@ -125,6 +121,15 @@ pub enum Way {
     Parts,
     /// From beginning to end, one block after the other.
     Stream,
+}
+
+/// Whether large files pass through the file cache of the operating system.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Cache {
+    Automatic,
+    Use,
+    Around,
 }
 
 /// Highest speed of all transfers together.
@@ -320,6 +325,17 @@ pub enum Location {
         #[serde(default)]
         path_style: bool,
     },
+    /// Folder that OneSync offers on another computer.
+    Onesync {
+        host: String,
+        port: u16,
+        /// Within the folder that is offered. Empty for all of it.
+        #[serde(default)]
+        folder: String,
+        /// The access code that is shown there.
+        #[serde(default)]
+        code: String,
+    },
 }
 
 fn yes() -> bool {
@@ -341,6 +357,7 @@ impl Location {
             | Location::Ftp { password, .. }
             | Location::Webdav { password, .. } => vec![password],
             Location::S3 { secret_key, .. } => vec![secret_key],
+            Location::Onesync { code, .. } => vec![code],
             Location::Removable { .. } => vec![],
         }
     }
@@ -350,7 +367,7 @@ impl Location {
             Location::Folder { path, .. } | Location::Removable { path, .. } => {
                 !path.trim().is_empty()
             }
-            Location::Sftp { host, .. } | Location::Ftp { host, .. } => !host.trim().is_empty(),
+            Location::Sftp { host, .. } | Location::Ftp { host, .. } | Location::Onesync { host, .. } => !host.trim().is_empty(),
             Location::Webdav { url, .. } => !url.trim().is_empty(),
             Location::S3 { endpoint, bucket, .. } => {
                 !endpoint.trim().is_empty() && !bucket.trim().is_empty()
@@ -370,6 +387,7 @@ impl Location {
                 format!("{scheme}://{host}:{port}/{}", path.trim_start_matches('/'))
             }
             Location::Webdav { url, .. } => url.clone(),
+            Location::Onesync { host, port, folder, .. } => format!("onesync://{host}:{port}/{}", folder.trim_start_matches('/')),
             Location::S3 { bucket, prefix, .. } => {
                 format!("s3://{bucket}/{}", prefix.trim_start_matches('/'))
             }
@@ -675,19 +693,41 @@ impl Handling {
 
 // ---------------------------------------------------------------- automation
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Automation {
     pub on_device: bool,
     /// Minutes between runs.
     pub every_min: Option<u64>,
-    /// Minutes without further changes before the job starts.
+    /// Minutes without further changes before the job starts. 0 means immediately, which is
+    /// after `settle_sec`.
     pub on_change_min: Option<u64>,
+    /// Seconds without further changes that bring many changes together into one start.
+    pub settle_sec: u64,
+    /// Minutes between comparisons that find what the operating system did not report. They
+    /// belong to `on_change_min`.
+    pub compare_min: Option<u64>,
     /// Minutes without keyboard or mouse input.
     pub on_idle_min: Option<u64>,
     pub on_start: bool,
     pub on_exit: bool,
     pub at_time: Option<AtTime>,
+}
+
+impl Default for Automation {
+    fn default() -> Self {
+        Self {
+            on_device: false,
+            every_min: None,
+            on_change_min: None,
+            settle_sec: 2,
+            compare_min: Some(60),
+            on_idle_min: None,
+            on_start: false,
+            on_exit: false,
+            at_time: None,
+        }
+    }
 }
 
 impl Automation {

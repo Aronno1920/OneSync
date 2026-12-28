@@ -1,13 +1,15 @@
 //! Functions the user interface can call.
 
 use crate::platform;
+use onesync_core::activation;
 use onesync_core::config::Export;
 use onesync_core::db::{RunRecord, Totals};
+use onesync_core::edition::{Edition, DAYS};
 use onesync_core::filter::{self, Trial};
 use onesync_core::i18n::{self, Text};
 use onesync_core::engine::{Engine, NeverSync, Overview, Page, Status, ViewKey};
 use onesync_core::log::Line;
-use onesync_core::model::{new_id, AppSettings, Filter, Group, Job, Location, Profile};
+use onesync_core::model::{new_id, AppSettings, Filter, Group, Job, Location, LogLevel, Profile};
 use onesync_core::plan::Action;
 use onesync_core::session::{Choice, Goal};
 use onesync_core::storage::{self, local::Drive, Kind};
@@ -53,6 +55,13 @@ fn unmask(eng: &Engine, id: &str, location: &mut Location, job: &str) {
     }
 }
 
+fn edition(eng: &Engine) -> (bool, u32) {
+    match eng.edition() {
+        Edition::Pro => (true, 0),
+        Edition::Free { days_left } => (false, days_left),
+    }
+}
+
 #[derive(Serialize)]
 pub struct Info {
     version: &'static str,
@@ -61,10 +70,14 @@ pub struct Info {
     log_file: String,
     paused: bool,
     windows: bool,
+    pro: bool,
+    /// Of the free edition. 0 when its time is over.
+    days_left: u32,
 }
 
 #[tauri::command]
 pub fn info(eng: Eng) -> Info {
+    let (pro, days_left) = edition(&eng);
     Info {
         version: env!("CARGO_PKG_VERSION"),
         company: crate::COMPANY,
@@ -72,7 +85,31 @@ pub fn info(eng: Eng) -> Info {
         log_file: eng.log.path().display().to_string(),
         paused: eng.is_paused(),
         windows: cfg!(windows),
+        pro,
+        days_left,
     }
+}
+
+#[derive(Serialize)]
+pub struct Activation {
+    hardware_id: &'static str,
+    active: bool,
+    days_left: u32,
+    /// How many there are altogether.
+    days: u32,
+}
+
+#[tauri::command(async)]
+pub fn activation(eng: Eng) -> Activation {
+    let (active, days_left) = edition(&eng);
+    Activation { hardware_id: activation::hardware_id(), active, days_left, days: DAYS }
+}
+
+#[tauri::command(async)]
+pub fn activate(eng: Eng, key: String) -> Reply<()> {
+    activation::activate(&eng.dir, &key).map_err(told)?;
+    eng.log.add(LogLevel::Brief, text!("activation.active"));
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -81,8 +118,10 @@ pub struct Language {
     code: String,
     /// Texts, or plural forms, by key.
     entries: HashMap<String, serde_json::Value>,
-    /// Code and own name of every language in the program.
-    available: Vec<(&'static str, String)>,
+    /// Its texts are written from right to left.
+    right_to_left: bool,
+    /// Code, own name and English name of every language in the program.
+    available: Vec<(&'static str, &'static str, &'static str)>,
 }
 
 #[tauri::command]
@@ -91,6 +130,7 @@ pub fn language() -> Language {
     Language {
         code: c.code.clone(),
         entries: c.entries().into_iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+        right_to_left: c.right_to_left,
         available: i18n::languages(),
     }
 }
@@ -291,18 +331,17 @@ pub fn never_sync(eng: Eng, job: String, item: usize, what: NeverSync) -> Reply<
     eng.never_sync(&job, item, what).map(|f| f.pattern).map_err(told)
 }
 
+/// New lines for the window, not more than it shows.
 #[tauri::command]
 pub fn log_since(eng: Eng, after: u64) -> Vec<Line> {
-    eng.log.since(after)
+    let mut lines = eng.log.since(after);
+    let too_many = lines.len().saturating_sub(eng.profile().settings.log_items);
+    lines.split_off(too_many)
 }
 
 #[tauri::command]
-pub fn clear_log(eng: Eng, file: bool) -> Reply<()> {
+pub fn clear_log(eng: Eng) {
     eng.log.clear();
-    if file {
-        eng.log.delete_file().map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 #[tauri::command(async)]
@@ -368,13 +407,14 @@ pub fn reveal(eng: Eng, job: String, root: usize, item: Option<usize>) -> Reply<
     platform::reveal(&path, select)
 }
 
+/// All stored messages, as a text of their own.
 #[tauri::command(async)]
 pub fn open_log(eng: Eng) -> Reply<()> {
-    let p = eng.log.path();
-    if !p.exists() {
-        return Err(text!("error.no_log_file").to_string());
+    let text = std::env::temp_dir().join("OneSync event log.txt");
+    if !eng.log.export(&text).map_err(told)? {
+        return Err(text!("error.no_log").to_string());
     }
-    platform::edit_text(&p)
+    platform::edit_text(&text)
 }
 
 #[tauri::command(async)]

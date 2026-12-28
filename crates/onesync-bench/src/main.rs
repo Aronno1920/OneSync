@@ -8,17 +8,18 @@
 //!   original is read from the disk each time, not from the cache.
 
 mod data;
+mod line;
 mod process;
+mod site;
 mod stats;
 
-use data::Area;
 use onesync_core::config::DataDir;
 use onesync_core::engine::Engine;
-use onesync_core::model::{Job, Location, OnWarning, PerMode, Rules, Transfers, Way};
+use onesync_core::model::{Cache, Job, Location, LogLevel, OnWarning, PerMode, Rules, Transfers, Way};
 use onesync_core::session::Goal;
-use onesync_core::storage;
 use process::{Running, Usage};
 use serde::{Deserialize, Serialize};
+use site::{Area, Site};
 use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -29,12 +30,13 @@ use std::time::{Duration, Instant};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const HELP: &str = "\
-Measures how fast files get from one folder to another, and which way is the fastest.
+Measures how fast files get from one place to another, and which way is the fastest.
 
   onesync-bench <from> <to> [options]
 
-Both folders may be on any disk or server. Test files are made in a folder of their own inside
-each of them, and deleted at the end.
+A place is a folder, or a .json file with the location of a server as it stands in an exported
+job (one of the two has to be a folder). Test files are made in a folder of their own inside each
+of them, and deleted at the end.
 
   --only large,small,recovery   What to measure. Everything if not given.
   --rounds N                    How often to measure every way. 5 if not given.
@@ -50,11 +52,16 @@ each of them, and deleted at the end.
                                 A trailing + reads every copy back and compares it.
                                 A trailing ! goes around the file cache.
   --json FILE                   Also write all measurements to a file.
+
+  onesync-bench line <address:port> <address:port> [--delay MS] [--mbit N]
+
+Passes everything on from the first address to the second, TCP and UDP, as if there were a line
+with this delay in each direction and this bandwidth in between.
 ";
 
 struct Options {
-    from: PathBuf,
-    to: PathBuf,
+    from: Site,
+    to: Site,
     only: Vec<String>,
     rounds: usize,
     large: u64,
@@ -66,8 +73,8 @@ struct Options {
 fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>> {
     let list = |s: String| s.split(',').map(|x| x.trim().to_string()).collect::<Vec<_>>();
     let mut o = Options {
-        from: PathBuf::new(),
-        to: PathBuf::new(),
+        from: Site::folder(Path::new("")),
+        to: Site::folder(Path::new("")),
         only: list("large,small,recovery".into()),
         rounds: 5,
         large: 2048,
@@ -86,12 +93,13 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>> {
             "--ways" => o.ways = Some(list(value()?)),
             "--json" => o.json = Some(value()?.into()),
             _ if a.starts_with('-') => return Ok(None),
-            _ => places.push(std::path::absolute(a)?),
+            _ => places.push(Site::parse(&a)?),
         }
     }
-    let [from, to] = places.try_into().unwrap_or_default();
+    let Ok([from, to]) = <[Site; 2]>::try_from(places) else { return Ok(None) };
     (o.from, o.to) = (from, to);
-    Ok((!o.from.as_os_str().is_empty() && o.rounds > 0).then_some(o))
+    let one_folder = o.from.path.is_some() || o.to.path.is_some();
+    Ok((one_folder && o.rounds > 0).then_some(o))
 }
 
 // ---------------------------------------------------------------- ways
@@ -112,7 +120,11 @@ fn contender(name: &str) -> Result<Contender> {
     let mut transfers = Transfers::default();
     let plain = name.trim_end_matches(['+', '!']);
     let (verify, unbuffered) = (name[plain.len()..].contains('+'), name[plain.len()..].contains('!'));
-    transfers.unbuffered = unbuffered;
+    transfers.cache = match unbuffered {
+        true => Cache::Around,
+        false if plain == "auto" => Cache::Automatic,
+        false => Cache::Use,
+    };
     let how = if let Some(n) = plain.strip_prefix("robocopy") {
         let mut args: Vec<String> = Vec::new();
         if !n.is_empty() {
@@ -145,8 +157,8 @@ fn contender(name: &str) -> Result<Contender> {
 #[derive(Serialize, Deserialize)]
 struct Task {
     data: PathBuf,
-    from: PathBuf,
-    to: PathBuf,
+    from: Location,
+    to: Location,
     transfers: Transfers,
     verify: bool,
     /// Say now and then how far it is.
@@ -171,10 +183,6 @@ struct Sample {
     report: Option<Report>,
 }
 
-fn folder(path: &Path) -> Location {
-    Location::Folder { path: path.to_string_lossy().into(), login: String::new(), password: String::new() }
-}
-
 /// A whole job, as users run it.
 fn work(task: Task) -> Result<()> {
     let eng = Engine::open(DataDir::locate(Some(task.data))?, true, Box::new(|_| {}))?;
@@ -186,10 +194,10 @@ fn work(task: Task) -> Result<()> {
         let go_on = PerMode::new(OnWarning::Ignore, OnWarning::Ignore);
         job.handling.substantial_difference = go_on;
         job.handling.other_warning = go_on;
-        (job.roots[0].location, job.roots[1].location) = (folder(&task.from), folder(&task.to));
+        (job.roots[0].location, job.roots[1].location) = (task.from, task.to);
         eng.update(|p| {
             p.settings.transfers = task.transfers;
-            p.settings.log_to_file = false;
+            p.settings.log_level = LogLevel::Error;
             p.jobs.push(job);
             Ok(())
         })?;
@@ -228,14 +236,14 @@ fn start(task: &Task) -> Result<Running> {
 }
 
 /// Copy everything in `from` to `to`, which does not exist yet.
-fn measure(c: &Contender, from: &Path, to: &Path, data: &Path) -> Result<Sample> {
+fn measure(c: &Contender, from: &Site, to: &Site, data: &Path) -> Result<Sample> {
     match &c.how {
         How::OneSync { transfers, verify } => {
             data::remove(data)?;
             let task = Task {
                 data: data.into(),
-                from: from.into(),
-                to: to.into(),
+                from: from.location.clone(),
+                to: to.location.clone(),
                 transfers: transfers.clone(),
                 verify: *verify,
                 chatty: false,
@@ -250,6 +258,7 @@ fn measure(c: &Contender, from: &Path, to: &Path, data: &Path) -> Result<Sample>
             Ok(Sample { stored: usage.seconds, report: Some(serde_json::from_str(output.trim())?), usage })
         }
         How::Robocopy { args } => {
+            let (Some(from), Some(to)) = (&from.path, &to.path) else { return Err("robocopy knows only folders".into()) };
             let since = Instant::now();
             let mut p = Running::start(
                 Command::new("robocopy").arg(from).arg(to).args(["/E", "/R:0", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"]).args(args),
@@ -277,11 +286,26 @@ struct Series {
     samples: Vec<Sample>,
 }
 
+/// Where the state of the program and the originals of the test files can be: in the one place
+/// that is certainly a folder here.
+fn here(areas: &(Area, Area)) -> &Path {
+    areas.0 .0.path.as_deref().or(areas.1 .0.path.as_deref()).expect("one of them is a folder")
+}
+
+/// Bring test files to the place that they are to be copied from.
+fn offer(what: &str, areas: &(Area, Area)) -> Result<Site> {
+    let from = areas.0 .0.inside(what);
+    if from.path.is_none() {
+        eprintln!("Sending the test files to the server");
+        measure(&contender("auto")?, &Site::folder(&here(areas).join(what)), &from, &here(areas).join("state"))?;
+    }
+    Ok(from)
+}
+
 fn compare(what: &str, names: &[String], o: &Options, areas: &(Area, Area), bytes: u64) -> Result<Vec<Series>> {
-    let from = areas.0 .0.join(what);
-    let to = areas.1 .0.join("copy");
-    let data = areas.0 .0.join("state");
-    let files = data::files(&from)?;
+    let from = offer(what, areas)?;
+    let data = here(areas).join("state");
+    let files = data::files(&here(areas).join(what))?;
     let ways: Vec<Contender> = names.iter().map(|n| contender(n)).collect::<Result<_>>()?;
     let mut all: Vec<Series> = ways
         .iter()
@@ -291,18 +315,19 @@ fn compare(what: &str, names: &[String], o: &Options, areas: &(Area, Area), byte
         for i in 0..ways.len() {
             // Nobody always comes after the same one.
             let i = if round % 2 == 0 { (i + round) % ways.len() } else { (ways.len() * 2 - 1 - i + round) % ways.len() };
-            data::remove(&to)?;
+            // A new name each time, because some servers delete things later than they say.
+            let to = areas.1 .0.inside(&format!("copy{round}-{i}"));
             data::forget(&files)?;
             std::thread::sleep(Duration::from_millis(500));
             let s = measure(&ways[i], &from, &to, &data)?;
-            if data::files(&to)?.len() != files.len() {
+            if to.count()? != files.len() {
                 return Err(format!("{} has not copied everything", ways[i].name).into());
             }
+            to.remove()?;
             eprintln!("  round {}, {:<12} {:>7.2} s", round + 1, ways[i].name, s.stored);
             all[i].samples.push(s);
         }
     }
-    data::remove(&to)?;
     data::remove(&data)?;
     Ok(all)
 }
@@ -341,18 +366,17 @@ fn table(all: &[Series]) {
 
 /// End a transfer halfway like a power failure would, and see what the next run has to do.
 fn recovery(o: &Options, areas: &(Area, Area), bytes: u64) -> Result<()> {
-    let from = areas.0 .0.join("large");
-    let (to, data) = (areas.1 .0.join("copy"), areas.0 .0.join("state"));
-    let files = data::files(&from)?;
+    let from = offer("large", areas)?;
+    let (to, data) = (areas.1 .0.inside("copy"), here(areas).join("state"));
+    let files = data::files(&here(areas).join("large"))?;
     println!("\nrecovery: {} MB, interrupted halfway, {} rounds\n", bytes >> 20, o.rounds);
     println!("| Round | Interrupted at | Finished after | Written again | The whole file takes |");
     println!("|---|---|---|---|---|");
     for round in 1..=o.rounds {
         let mut task =
-            Task { data: data.clone(), from: from.clone(), to: to.clone(), transfers: Transfers::default(), verify: false, chatty: true };
-        for d in [&to, &data] {
-            data::remove(d)?;
-        }
+            Task { data: data.clone(), from: from.location.clone(), to: to.location.clone(), transfers: Transfers::default(), verify: false, chatty: true };
+        to.remove()?;
+        data::remove(&data)?;
         data::forget(&files)?;
         let mut p = start(&task)?;
         let mut at = 0;
@@ -364,7 +388,7 @@ fn recovery(o: &Options, areas: &(Area, Area), bytes: u64) -> Result<()> {
             }
         }
         p.wait()?;
-        if files_named(&to, "large.bin")? {
+        if to.has("large.bin")? {
             return Err("The transfer was finished before it could be interrupted. Choose a larger file.".into());
         }
         data::forget(&files)?;
@@ -375,11 +399,10 @@ fn recovery(o: &Options, areas: &(Area, Area), bytes: u64) -> Result<()> {
         if code != 0 {
             return Err("The second run failed.".into());
         }
-        let same = |a: &Path, b: &Path| -> Result<bool> { Ok(hash(a)? == hash(b)?) };
-        if !same(&from.join("large.bin"), &to.join("large.bin"))? {
+        if from.hash("large.bin")? != to.hash("large.bin")? {
             return Err("The copy differs from the original.".into());
         }
-        data::remove(&to)?;
+        to.remove()?;
         data::forget(&files)?;
         let whole = measure(&contender("auto")?, &from, &to, &data)?;
         println!(
@@ -390,31 +413,20 @@ fn recovery(o: &Options, areas: &(Area, Area), bytes: u64) -> Result<()> {
             whole.stored
         );
     }
-    data::remove(&to)?;
+    to.remove()?;
     data::remove(&data)?;
     Ok(())
 }
 
-fn files_named(dir: &Path, name: &str) -> Result<bool> {
-    Ok(dir.exists() && data::files(dir)?.iter().any(|f| f.file_name().is_some_and(|n| n == name)))
-}
-
-fn hash(file: &Path) -> Result<blake3::Hash> {
-    let mut h = blake3::Hasher::new();
-    std::io::copy(&mut std::fs::File::open(file)?, &mut h)?;
-    Ok(h.finalize())
-}
-
 // ---------------------------------------------------------------- everything
 
-fn describe(what: &str, path: &Path) -> Result<()> {
-    let (st, _) = storage::open(&folder(path), chrono::Local::now())?;
-    let p = st.place();
+fn describe(what: &str, site: &Site) -> Result<()> {
+    let p = site.open()?.place();
     let share = p.share.map_or(String::new(), |s| {
         let (a, b, c) = s.dialect;
         format!(", SMB {a}.{b}.{c}{}", if s.multichannel { " with multichannel" } else { "" })
     });
-    println!("- {what} {}: {:?}, {}{share}", path.display(), p.medium, if p.file_system.is_empty() { "?" } else { &p.file_system });
+    println!("- {what} {}: {:?}, {}{share}", site.location.display(), p.medium, if p.file_system.is_empty() { "?" } else { &p.file_system });
     Ok(())
 }
 
@@ -426,7 +438,8 @@ fn run(o: &Options) -> Result<()> {
     describe("From", &o.from)?;
     describe("To", &o.to)?;
     let names = |usual: &[&str]| {
-        let fits = |n: &&str| cfg!(windows) || !n.starts_with("robocopy");
+        let folders = o.from.path.is_some() && o.to.path.is_some();
+        let fits = |n: &&str| (cfg!(windows) && folders) || !(n.starts_with("robocopy") || n.starts_with("system"));
         o.ways.clone().unwrap_or_else(|| usual.iter().filter(|n| fits(n)).map(|n| n.to_string()).collect())
     };
     let mut all = Vec::new();
@@ -434,21 +447,21 @@ fn run(o: &Options) -> Result<()> {
         eprintln!("Preparing: {what}");
         match what.as_str() {
             "large" => {
-                let bytes = data::large(&areas.0 .0.join("large"), o.large)?;
+                let bytes = data::large(&here(&areas).join("large"), o.large)?;
                 let ways = ["auto", "system", "system!", "stream", "1x4", "2x4", "4x4", "8x4", "4x16", "robocopy", "robocopy!"];
                 let series = compare("large", &names(&ways), o, &areas, bytes)?;
                 table(&series);
                 all.extend(series);
             }
             "small" => {
-                let bytes = data::small(&areas.0 .0.join("small"), o.small)?;
+                let bytes = data::small(&here(&areas).join("small"), o.small)?;
                 let ways = ["auto", "f1", "f2", "f4", "f8", "f16", "f32", "robocopy", "robocopy8", "robocopy32"];
                 let series = compare("small", &names(&ways), o, &areas, bytes)?;
                 table(&series);
                 all.extend(series);
             }
             "recovery" => {
-                let bytes = data::large(&areas.0 .0.join("large"), o.large)?;
+                let bytes = data::large(&here(&areas).join("large"), o.large)?;
                 recovery(o, &areas, bytes)?;
             }
             other => return Err(format!("Unknown measurement: {other}").into()),
@@ -460,6 +473,20 @@ fn run(o: &Options) -> Result<()> {
     Ok(())
 }
 
+fn line(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let (mut places, mut delay, mut megabits) = (Vec::new(), 0.0, None);
+    while let Some(a) = args.next() {
+        let mut number = || -> Result<f64> { Ok(args.next().ok_or(format!("{a} needs a value"))?.parse()?) };
+        match a.as_str() {
+            "--delay" => delay = number()?,
+            "--mbit" => megabits = Some(number()?),
+            _ => places.push(a),
+        }
+    }
+    let [listen, target] = &places[..] else { return Err("Two addresses are needed".into()) };
+    Ok(line::run(listen, target, Duration::from_secs_f64(delay / 1000.0), megabits)?)
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|a| a == "--work").is_some() {
@@ -468,6 +495,15 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.next_if(|a| a == "line").is_some() {
+        return match line(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("onesync-bench: {e}");
                 ExitCode::FAILURE
             }
         };

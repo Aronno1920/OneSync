@@ -4,6 +4,8 @@
 //! The engine passes texts around as [`Text`]: a key with its values. They are put into words
 //! only when they are shown, so messages, the log and the history follow a change of the
 //! language as well. English is the fallback for whatever a translation lacks.
+//!
+//! A regional file such as `de-AT.json` contains only what differs from `de.json`.
 
 use intl_pluralrules::{PluralCategory, PluralRuleType, PluralRules};
 use parking_lot::RwLock;
@@ -13,16 +15,36 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, LazyLock};
-use unic_langid::LanguageIdentifier;
+use unic_langid::{CharacterDirection, LanguageIdentifier};
+
+/// One file of the folder `locales`.
+struct File {
+    code: &'static str,
+    name: &'static str,
+    english: &'static str,
+    texts: &'static str,
+}
 
 include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 
 /// Setting that follows the language of the operating system.
 pub const SYSTEM: &str = "system";
+/// The language until the user chooses another one, and for whatever a translation lacks.
 pub const FALLBACK: &str = "en";
 /// Artificial language for tests: longer than English and with marks around every text, which
 /// shows both texts that are not translated and places where a longer one does not fit.
 pub const PSEUDO: &str = "qps-ploc";
+/// Other names of languages, above all those that Windows uses, and the file for them.
+const ALIASES: &[(&str, &str)] = &[
+    ("no", "nb"),
+    ("pt", "pt-PT"),
+    ("sr", "sr-Latn"),
+    ("uz", "uz-Latn"),
+    ("zh", "zh-Hans"),
+    ("zh-HK", "zh-Hant"),
+    ("zh-MO", "zh-Hant"),
+    ("zh-TW", "zh-Hant"),
+];
 
 // ---------------------------------------------------------------- texts
 
@@ -164,18 +186,21 @@ impl Text {
 
 pub struct Catalog {
     pub code: String,
+    /// Written from right to left.
+    pub right_to_left: bool,
     rules: PluralRules,
     /// Strings, or objects with one string for each plural form of the language.
     strings: HashMap<String, Value>,
 }
 
 static ENGLISH: LazyLock<Catalog> = LazyLock::new(|| Catalog::load(FALLBACK).expect("locales/en.json is unusable"));
-static CURRENT: LazyLock<RwLock<Arc<Catalog>>> = LazyLock::new(|| RwLock::new(Arc::new(find(SYSTEM))));
+static CURRENT: LazyLock<RwLock<Arc<Catalog>>> = LazyLock::new(|| RwLock::new(Arc::new(find(FALLBACK))));
 
-/// Codes and own names of all languages in the program.
-pub fn languages() -> Vec<(&'static str, String)> {
-    let name = |code| Catalog::load(code).map(|c| c.render(&text!("language.name")));
-    FILES.iter().filter_map(|(code, _)| Some((*code, name(code)?))).collect()
+/// Code, own name and English name of all languages in the program, sorted by the English one.
+pub fn languages() -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut all: Vec<_> = FILES.iter().map(|f| (f.code, f.name, f.english)).collect();
+    all.sort_by_key(|(_, _, english)| *english);
+    all
 }
 
 pub fn current() -> Arc<Catalog> {
@@ -190,16 +215,29 @@ pub fn set_language(setting: &str) {
     }
 }
 
-/// The best language in the program for a setting: `de` for `de-AT`, English for unknown ones.
+/// The best language in the program for a setting: `de` for `de-CH`, English for unknown ones.
 pub fn resolve(setting: &str) -> String {
     let wanted = if setting == SYSTEM { system_language() } else { setting.to_string() };
     if wanted == PSEUDO {
         return wanted;
     }
-    let known = |code: &str| FILES.iter().map(|(c, _)| *c).find(|c| c.eq_ignore_ascii_case(code));
-    let wanted = wanted.replace('_', "-");
-    let base = wanted.split('-').next().unwrap_or_default();
-    known(&wanted).or_else(|| known(base)).unwrap_or(FALLBACK).to_string()
+    // From `zh-Hant-TW` over `zh-Hant` to `zh`, until there is a file for it.
+    let mut wanted = wanted.replace('_', "-");
+    loop {
+        let alias = ALIASES.iter().find(|(a, _)| a.eq_ignore_ascii_case(&wanted)).map(|(_, code)| *code);
+        let name = alias.unwrap_or(&wanted);
+        if let Some(f) = FILES.iter().find(|f| f.code.eq_ignore_ascii_case(name)) {
+            return f.code.to_string();
+        }
+        match wanted.rfind('-') {
+            Some(end) => wanted.truncate(end),
+            None => return FALLBACK.to_string(),
+        }
+    }
+}
+
+fn texts(code: &str) -> Option<HashMap<String, Value>> {
+    serde_json::from_str(FILES.iter().find(|f| f.code == code)?.texts).ok()
 }
 
 fn find(setting: &str) -> Catalog {
@@ -209,13 +247,17 @@ fn find(setting: &str) -> Catalog {
 impl Catalog {
     pub fn load(code: &str) -> Option<Self> {
         let source = if code == PSEUDO { FALLBACK } else { code };
-        let file = FILES.iter().find(|(c, _)| *c == source)?.1;
-        let mut strings: HashMap<String, Value> = serde_json::from_str(file).ok()?;
+        let mut strings = source.split_once('-').and_then(|(general, _)| texts(general)).unwrap_or_default();
+        strings.extend(texts(source)?);
         if code == PSEUDO {
             strings.values_mut().for_each(exaggerate);
         }
-        let rules = PluralRules::create(source.parse::<LanguageIdentifier>().ok()?, PluralRuleType::CARDINAL).ok()?;
-        Some(Self { code: code.into(), rules, strings })
+        let id: LanguageIdentifier = source.parse().ok()?;
+        let right_to_left = id.character_direction() == CharacterDirection::RTL;
+        // Only a few regions have rules of their own.
+        let general = LanguageIdentifier::from_parts(id.language, None, None, &[]);
+        let rules = [id, general].into_iter().find_map(|id| PluralRules::create(id, PluralRuleType::CARDINAL).ok())?;
+        Some(Self { code: code.into(), right_to_left, rules, strings })
     }
 
     pub fn render(&self, text: &Text) -> String {

@@ -2,6 +2,7 @@
 
 use crate::config::{self, DataDir, Export};
 use crate::db::{Db, RunRecord, Totals};
+use crate::edition::Edition;
 use crate::error::{Error, Result};
 use crate::filter;
 use crate::i18n::{self, Text};
@@ -31,6 +32,8 @@ pub enum Event {
     Finished { job: String, name: String, automatic: bool, success: bool, summary: Text },
     /// A running job waits for a decision.
     Attention { job: String, name: String },
+    /// The days of the free edition are over, so that no job starts any more.
+    FreeOver,
 }
 
 type Sink = Box<dyn Fn(Event) + Send + Sync>;
@@ -48,6 +51,7 @@ pub struct Engine {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     views: Mutex<HashMap<String, CachedView>>,
     paused: AtomicBool,
+    limited: AtomicBool,
     limiter: Arc<Limiter>,
     sink: Sink,
 }
@@ -156,6 +160,7 @@ impl Engine {
             sessions: Mutex::default(),
             views: Mutex::default(),
             paused: AtomicBool::new(false),
+            limited: AtomicBool::new(false),
             limiter,
             sink,
             dir,
@@ -335,25 +340,56 @@ impl Engine {
 
     // ------------------------------------------------------------ running
 
+    /// From now on, jobs run only as long as the free edition works, or with OneSync Pro. Both
+    /// programs begin with this. The tests and measurements of the engine do without it.
+    pub fn respect_edition(&self) {
+        self.limited.store(true, Relaxed);
+    }
+
+    pub fn edition(&self) -> Edition {
+        if self.limited.load(Relaxed) {
+            Edition::now(&self.dir)
+        } else {
+            Edition::Pro
+        }
+    }
+
+    pub(crate) fn free_over(&self) {
+        (self.sink)(Event::FreeOver);
+    }
+
     pub fn session(&self, job: &str) -> Arc<Session> {
         self.sessions.lock().entry(job.to_string()).or_insert_with(|| Arc::new(Session::new(job))).clone()
     }
 
     pub fn start(self: &Arc<Self>, job: &str, goal: Goal, automatic: bool) -> Result<JoinHandle<bool>> {
+        self.begin(job, goal, automatic, false)
+    }
+
+    /// Synchronize because files changed. This leaves out what is still being written or in use,
+    /// for which it reports [`Session::end`] afterwards. The result of an analysis that nobody has
+    /// worked on does not hold it back.
+    pub fn start_for_changes(self: &Arc<Self>, job: &str) -> Result<JoinHandle<bool>> {
+        self.begin(job, Goal::Synchronize, true, true)
+    }
+
+    fn begin(self: &Arc<Self>, job: &str, goal: Goal, automatic: bool, careful: bool) -> Result<JoinHandle<bool>> {
         if self.job(job).is_none() {
             return Err(Error::other(text!("error.job_gone")));
         }
+        // What is running already may finish, so that nothing is left half done.
+        self.edition().check()?;
         if self.paused.load(Relaxed) {
             return Err(Error::other(text!("error.paused")));
         }
         let s = self.session(job);
-        if automatic && s.is_under_review() {
+        if automatic && if careful { s.is_being_decided() } else { s.is_under_review() } {
             return Err(Error::other(text!("error.under_review")));
         }
         if !automatic && goal == Goal::Synchronize && s.state() == State::Analyzed && s.open_messages() > 0 {
             return Err(Error::other(text!("error.answer_first")));
         }
-        if !s.begin(goal, automatic, &self.limiter) {
+        if !s.begin(goal, automatic, careful, &self.limiter) {
             return Err(Error::other(text!("error.in_progress")));
         }
         self.changed(job);

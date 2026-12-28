@@ -287,6 +287,49 @@ fn the_log_tells_which_copy_failed() {
     assert_eq!(r.logged("File copied").len(), 1);
 }
 
+/// The list shows size and time of a copy as soon as it is there, without another analysis.
+#[test]
+fn copies_have_their_size_and_time_in_the_list() {
+    let r = Rig::with(3, false, |_| {});
+    r.put(0, "d/new.txt", "12345");
+    r.put(0, "changed.txt", "old");
+    r.put(0, "same.txt", "same");
+    assert!(r.sync());
+    r.put(1, "changed.txt", "much longer than before");
+    r.put(0, "d/later.txt", "later");
+    fs::remove_file(r.path(2, "same.txt")).unwrap();
+    assert!(r.analyze());
+    let row = |path: &str| r.rows("all").into_iter().find(|x| x.path == path).unwrap();
+    let present = |path: &str| row(path).sides.iter().map(|s| s.present).collect::<Vec<_>>();
+    assert_eq!(present("d/later.txt"), [true, false, false]);
+    let before = r.eng.overview(&r.id);
+    let targets = (row("d/later.txt").targets, row("changed.txt").targets);
+    assert_eq!(targets, (vec![1, 2], vec![0, 2]));
+
+    assert!(r.sync());
+    for path in ["d/later.txt", "changed.txt"] {
+        let x = row(path);
+        let first = (x.sides[0].size, x.sides[0].time);
+        assert_eq!(first.0, fs::metadata(r.path(2, path)).unwrap().len());
+        assert!(first.1 > 0 && x.sides.iter().all(|s| s.present && (s.size, s.time) == first), "{path}: {:?}", x.sides);
+    }
+    // Where it was deleted, there is still nothing to show.
+    assert_eq!(present("same.txt"), [true, true, false]);
+    // What was done stays the same.
+    let after = r.eng.overview(&r.id);
+    assert_eq!((after.incoming, after.counts), (before.incoming, before.counts));
+    assert_eq!((row("d/later.txt").targets, row("changed.txt").targets), targets);
+
+    // The same after another analysis, and for a folder.
+    assert!(r.analyze());
+    assert!(r.rows("all").iter().all(|x| x.sides.iter().all(|s| s.present)));
+    fs::create_dir(r.path(1, "empty")).unwrap();
+    assert!(r.analyze());
+    assert_eq!(present("empty"), [false, true, false]);
+    assert!(r.sync());
+    assert_eq!(present("empty"), [true, true, true]);
+}
+
 #[test]
 fn two_way_life_cycle() {
     let r = Rig::new(|_| {});
@@ -1016,8 +1059,12 @@ fn change_while_a_folder_is_missing(source: Option<usize>) {
     r.until_watching();
     r.put(0, "first", "1");
     r.until(|| r.get(1, "first").is_some());
-    // The new folder is discovered and compared once.
-    r.until(|| r.logged("Watching for changes in").len() == 2 && runs() == 2 && !r.eng.any_active());
+    // The new folder is watched too if changes there matter. It is complete, so there is no
+    // reason for a second run.
+    let watching = if source.is_none() { 2 } else { 1 };
+    r.until(|| r.logged("Watching for changes in").len() == watching && !r.eng.any_active());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(runs(), 1, "{:#?}", r.logged(""));
 
     // Now it is known, so its absence means that it is away.
     let away = r.tmp.path().join("away");
@@ -1025,7 +1072,7 @@ fn change_while_a_folder_is_missing(source: Option<usize>) {
     r.put(0, "second", "2");
     r.until(|| r.logged("waits until this folder is available again").len() == 1);
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(runs(), 2, "no failing runs meanwhile");
+    assert_eq!(runs(), 1, "no failing runs meanwhile");
     assert!(!r.path(1, "").exists(), "not created anew");
     fs::rename(&away, r.path(1, "")).unwrap();
     r.until(|| r.get(1, "second").is_some());

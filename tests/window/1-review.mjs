@@ -17,6 +17,8 @@ export default async ({ root, ev, shot, key, type, click, sleep, ok, state, text
   ok('the log shows every message once, the newest one first', log.length === 5 && new Set(log).size === 5 && log[0] === 'Analyzing finished, job: "Documents"' && log[4] === 'OneSync started', log.join(' | '));
   ok('its lines begin with date and time', await ev(`[...document.querySelectorAll('.log-line time')].every((e) => /^\\[\\d\\d\\/\\d\\d\\/\\d{4} \\d\\d:\\d\\d [AP]M\\]$/.test(e.textContent))`));
   ok('analysis copies nothing', !existsSync(`${B}\\Projects`));
+  const tabs = await ev(`[...document.querySelectorAll('#tabs .tab')].map((e) => e.dataset.tab + (e.ariaSelected === 'true' ? '*' : '')).join()`);
+  ok('"All" is the last tab and shown at first', tabs === 'new,changed,deleted,unchanged,all*', tabs);
 
   await click('.tr:nth-child(2) .dir'); await sleep(100); await shot('03-direction-menu');
   await click('.menu-item', 'Do nothing'); await sleep(500);
@@ -29,6 +31,8 @@ export default async ({ root, ev, shot, key, type, click, sleep, ok, state, text
   ok('A to B', existsSync(`${B}\\Projects\\photo.jpg`) && read(`${B}\\Docs\\readme.txt`).startsWith('one'));
   ok('B to A', existsSync(`${A}\\Docs\\only-b.txt`));
   ok('nothing "to copy" once finished', !(await text('#folders')).includes('to copy here'));
+  const sides = await ev(`[...document.querySelectorAll('.tr')].map((r) => [r.querySelector('.path').textContent, ...[...r.querySelectorAll('.side')].map((s) => s.innerText.trim().replace(/\\s+/g, ' '))])`);
+  ok('size and time of the copies are in the list', sides.length >= 5 && sides.every(([name, a, b]) => a === b && (/\.\w+$/.test(name) ? /\d.*\d\d?:\d\d/ : /^Folder$/).test(a)), JSON.stringify(sides));
 
   // A conflict, a change and a deletion at the same time.
   writeFileSync(`${A}\\Docs\\readme.txt`, 'changed in A'); await sleep(50); writeFileSync(`${B}\\Docs\\readme.txt`, 'changed in B too');
@@ -62,7 +66,10 @@ export default async ({ root, ev, shot, key, type, click, sleep, ok, state, text
   await click('.tr:nth-child(2) .name', undefined, { held: 'ctrl' }); await sleep(200);
   ok('take one out', (await text('.selection')).startsWith('2 selected'), await text('.selection'));
 
-  await click('#menubar button', 'Help'); await click('.menu-item', 'About OneSync'); await sleep(300); await shot('07-about');
+  await click('#menubar button', 'Help'); await sleep(200);
+  const help = await ev(`[...document.querySelector('.menu').children].map((e) => e.querySelector('.menu-label')?.textContent || '-').join()`);
+  ok('lines separate the entries of the Help menu', help === 'User guide,-,Pro activation…,-,About OneSync', help);
+  await click('.menu-item', 'About OneSync'); await sleep(300); await shot('07-about');
   const about = await text('dialog[open]');
   ok('version and developer', /OneSync \d+\.\d+\.\d+/.test(about) && about.includes('Developed by bdSpark'), about);
   await key('Escape'); await sleep(300);

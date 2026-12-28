@@ -1,6 +1,6 @@
 // DOM helpers, formatting, pop-up menus, dialogs and the bridge to the engine.
 
-import { keys, num, t } from './i18n.js';
+import { isRightToLeft, keys, ltr, num, t } from './i18n.js';
 
 const tauri = window.__TAURI__;
 export const listen = tauri.event.listen;
@@ -30,6 +30,8 @@ export function h(tag, props, ...children) {
     else el.setAttribute(k, v === true ? '' : v);
   }
   el.append(...children.flat(9).filter((c) => c !== null && c !== undefined && c !== false));
+  // Paths, patterns and names have a direction of their own, whatever the one of the language.
+  if (tag === 'input' && ['text', 'search'].includes(props?.type)) el.dir = 'auto';
   // A select accepts its value only once it has options.
   if (value !== undefined) el.value = value;
   return el;
@@ -38,41 +40,48 @@ export function h(tag, props, ...children) {
 export const $ = (id) => document.getElementById(id);
 
 const ICONS = {
-  analyze: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>',
-  sync: '<path d="M2.5 6.5A5.6 5.6 0 0 1 13 5M13 2v3.2H9.8M13.500 9.500A5.600 5.600 0 0 1 3 11M3 14v-3.200h3.200"/>',
-  stop: '<rect x="3.500" y="3.500" width="9" height="9" rx="1"/>',
-  pause: '<path d="M5.500 3.500v9M10.500 3.500v9"/>',
-  play: '<path d="M5 3.200v9.600l7.500-4.800z"/>',
-  clear: '<path d="M4 4l8 8M12 4l-8 8"/>',
-  plus: '<path d="M8 3v10M3 8h10"/>',
-  minus: '<path d="M3.500 8h9"/>',
-  folder: '<path d="M1.800 12.500v-9h4.400l1.500 1.800h6.500v7.200z"/>',
-  file: '<path d="M4 1.800h5l3 3v9.400H4zM9 1.800v3h3"/>',
-  open: '<path d="M7 3H3v10h10V9M9.500 2.500h4v4M13.300 2.700 7.500 8.500"/>',
-  gear: '<circle cx="8" cy="8" r="2.200"/><path d="M8 1.800v2M8 12.200v2M1.800 8h2M12.200 8h2M3.600 3.600 5 5M11 11l1.400 1.400M12.400 3.600 11 5M5 11l-1.400 1.400"/>',
-  drive: '<rect x="2" y="5" width="12" height="6.500" rx="1"/><path d="M11 8.300h.8"/>',
-  right: '<path d="M2.500 8h11M9.500 4l4 4-4 4"/>',
-  left: '<path d="M13.500 8h-11M6.500 4l-4 4 4 4"/>',
-  both: '<path d="M1.500 8h13M5 4.500 1.500 8 5 11.500M11 4.500 14.500 8 11 11.500"/>',
-  equal: '<path d="M4 6.200h8M4 9.800h8"/>',
-  check: '<path d="M3 8.500 6.500 12 13 4.500"/>',
-  warning: '<path d="M8 2 14.500 13.500h-13zM8 6.500v3.300M8 11.500v.6"/>',
-  error: '<circle cx="8" cy="8" r="6"/><path d="M8 4.700v4M8 10.700v.7"/>',
-  question: '<circle cx="8" cy="8" r="6"/><path d="M6.200 6.400a1.800 1.800 0 1 1 2.600 1.600c-.6.300-.8.600-.8 1.200M8 11v.6"/>',
-  info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.300v4M8 4.700v.6"/>',
-  clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.500V8l2.500 1.500"/>',
-  filter: '<path d="M2 3h12L9.500 8.500V13l-3-1.500v-3z"/>',
-  trash: '<path d="M3 4.500h10M6 4.500v-2h4v2M4.500 4.500l.6 9h5.800l.6-9"/>',
-  edit: '<path d="M3 13l.6-2.800 7.200-7.200 2.200 2.200-7.200 7.200z"/>',
-  undo: '<path d="M3 6.500h6.500a3.300 3.300 0 0 1 0 6.600H6M5.800 3.500l-3 3 3 3"/>',
-  up: '<path d="M8 13V3M4 7l4-4 4 4"/>',
-  down: '<path d="M8 3v10M4 9l4 4 4-4"/>',
-  chevron: '<path d="M4.500 6.500 8 10l3.500-3.500"/>',
+  analyze: '<circle cx="9" cy="9" r="5.250"/><path d="M13 13l4 4"/>',
+  sync: '<path d="M16.300 8.200A6.600 6.600 0 0 0 4.700 6.200M3.700 11.800a6.600 6.600 0 0 0 11.600 2M4.500 2.900v3.500H8M15.500 17.100v-3.500H12"/>',
+  stop: '<rect x="4.500" y="4.500" width="11" height="11" rx="2"/>',
+  pause: '<path d="M7 4.500v11M13 4.500v11" stroke-width="2.200"/>',
+  play: '<path d="M6.500 4.200v11.600L16 10z"/>',
+  clear: '<path d="M5.200 5.200l9.600 9.600M14.800 5.200l-9.600 9.600"/>',
+  plus: '<path d="M10 4v12M4 10h12"/>',
+  minus: '<path d="M4.500 10h11"/>',
+  folder: '<path d="M2.500 14.800V5.500A1.500 1.500 0 0 1 4 4h3.200c.4 0 .8.200 1.100.5l1.300 1.500H16a1.500 1.500 0 0 1 1.500 1.500v7.300a1.500 1.500 0 0 1-1.500 1.500H4a1.500 1.500 0 0 1-1.500-1.500z"/>',
+  file: '<path d="M11.200 2.700H6a1.500 1.500 0 0 0-1.500 1.500v11.600A1.500 1.500 0 0 0 6 17.300h8a1.500 1.500 0 0 0 1.500-1.500V7zM11.200 2.700V7h4.300"/>',
+  open: '<path d="M8.500 4.200H5a1.500 1.500 0 0 0-1.500 1.500V15A1.500 1.500 0 0 0 5 16.500h9.300a1.500 1.500 0 0 0 1.500-1.500v-3.500M12 3.500h4.500V8M16.200 3.800l-6.700 6.700"/>',
+  gear: '<path d="M3 6.200h6.800M14.200 6.200H17M3 13.800h2.800M10.200 13.800H17"/><circle cx="12" cy="6.200" r="2.200"/><circle cx="8" cy="13.800" r="2.200"/>',
+  drive: '<rect x="2.500" y="6" width="15" height="8" rx="1.800"/><path d="M5.800 10h4M14 10v.1"/>',
+  right: '<path d="M3.500 10h13M11.500 5l5 5-5 5"/>',
+  left: '<path d="M16.500 10h-13M8.500 5l-5 5 5 5"/>',
+  both: '<path d="M3.500 7h12.700M12.800 3.500 16.300 7l-3.500 3.500M16.500 13H3.800M7.200 9.500 3.700 13l3.500 3.500"/>',
+  equal: '<path d="M5 7.800h10M5 12.200h10"/>',
+  check: '<path d="M4.200 10.600l3.900 3.900 7.700-8.700"/>',
+  warning: '<path d="M10 3.200l7.300 12.900H2.700zM10 8.300v3.500M10 13.700v.1"/>',
+  error: '<circle cx="10" cy="10" r="7.200"/><path d="M10 6.300v4.300M10 13.500v.1"/>',
+  question: '<circle cx="10" cy="10" r="7.200"/><path d="M7.900 8a2.150 2.150 0 1 1 3.200 1.900c-.7.400-1.100.8-1.100 1.500M10 13.900v.1"/>',
+  info: '<circle cx="10" cy="10" r="7.200"/><path d="M10 9.300v4.400M10 6.300v.1"/>',
+  clock: '<circle cx="10" cy="10" r="7.200"/><path d="M10 5.900V10l2.800 1.700"/>',
+  filter: '<path d="M3 4.300h14l-5.400 6.300v4.600l-3.200 1.600v-6.200z"/>',
+  trash: '<path d="M3.500 5.600h13M7.800 5.600V3.500h4.400v2.100M5 5.600l.7 10a1.500 1.500 0 0 0 1.500 1.400h5.600a1.500 1.500 0 0 0 1.500-1.400l.7-10M8.400 8.800v4.900M11.600 8.800v4.900"/>',
+  edit: '<path d="M3.500 16.500l.8-3.600 9.100-9.100a1.600 1.600 0 0 1 2.300 0l.5.500a1.600 1.600 0 0 1 0 2.300l-9.100 9.100zM11.800 5.400l2.800 2.800"/>',
+  key: '<circle cx="6.800" cy="13.200" r="3.500"/><path d="M9.300 10.700l7.200-7.200M13.300 6.700l2.500 2.500M11.300 8.700l1.500 1.500"/>',
+  undo: '<path d="M4 7.800h8.200a4 4 0 0 1 0 8H8M7.500 4.300L4 7.800l3.500 3.500"/>',
+  up: '<path d="M10 16V4M5 9l5-5 5 5"/>',
+  down: '<path d="M10 4v12M5 11l5 5 5-5"/>',
+  chevron: '<path d="M5.500 8l4.500 4.500L14.500 8"/>',
+  screen: '<rect x="2.500" y="3.500" width="15" height="10" rx="1.800"/><path d="M7 16.800h6M10 13.500v3.300"/>',
+  list: '<path d="M7.200 5.500H17M7.200 10H17M7.200 14.500H17M3.500 5.500v.1M3.500 10v.1M3.500 14.500v.1"/>',
+  transfer: '<path d="M6.500 16.300V3.700M3 7.200l3.500-3.500L10 7.200M13.500 3.700v12.600M10 12.800l3.500 3.500 3.500-3.500"/>',
+  command: '<rect x="2.500" y="3.500" width="15" height="13" rx="2"/><path d="M6 7.800l2.500 2.300L6 12.400M10.500 12.600H14"/>',
+  layers: '<path d="M10 3.200l7 3.500-7 3.500-7-3.500zM3 10.200l7 3.500 7-3.500M3 13.500l7 3.500 7-3.500"/>',
+  versions: '<path d="M3.800 6.800A7 7 0 1 1 3 10M3.500 3.300v3.700h3.700M10 6.300v4l2.800 1.600"/>',
 };
 
 export function icon(name, cls = '') {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  s.setAttribute('viewBox', '0 0 16 16');
+  s.setAttribute('viewBox', '0 0 20 20');
   s.setAttribute('class', `icon ${cls}`);
   s.setAttribute('aria-hidden', 'true');
   s.innerHTML = ICONS[name] || '';
@@ -93,16 +102,16 @@ export function button(label, onclick, { icon: i, cls = '', title, disabled, key
 // ---------------------------------------------------------------- formatting
 
 export function bytes(n) {
-  if (n < 1024) return `${n} B`;
+  if (n < 1024) return ltr(`${n} B`);
   let u = -1;
   do { n /= 1024; u++; } while (n >= 1023.95 && u < 4);
-  return `${num(n, n < 10 ? 2 : n < 100 ? 1 : 0)} ${['KB', 'MB', 'GB', 'TB', 'PB'][u]}`;
+  return ltr(`${num(n, n < 10 ? 2 : n < 100 ? 1 : 0)} ${['KB', 'MB', 'GB', 'TB', 'PB'][u]}`);
 }
 
 const two = (n) => String(n).padStart(2, '0');
 export function dateTime(ms) {
   const d = new Date(ms);
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+  return ltr(`${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`);
 }
 
 export function duration(s) {
@@ -176,9 +185,12 @@ export function menu(at, items, onclose) {
   }
   const host = document.querySelector('dialog[open]') || document.body;
   host.append(el);
-  const r = at instanceof Element ? at.getBoundingClientRect() : { left: at.x, bottom: at.y, top: at.y };
+  const r = at instanceof Element ? at.getBoundingClientRect() : { left: at.x, right: at.x, bottom: at.y, top: at.y };
+  // A menu of the menu bar that is higher than the window scrolls below its name.
+  if (el.scrollHeight > el.clientHeight && r.bottom < innerHeight / 4) el.style.maxHeight = `${innerHeight - r.bottom - 5}px`;
   const fits = r.bottom + el.offsetHeight + 4 <= innerHeight;
-  el.style.left = `${Math.max(4, Math.min(r.left, innerWidth - el.offsetWidth - 4))}px`;
+  const left = isRightToLeft() ? r.right - el.offsetWidth : r.left;
+  el.style.left = `${Math.max(4, Math.min(left, innerWidth - el.offsetWidth - 4))}px`;
   el.style.top = `${fits ? r.bottom + 1 : Math.max(4, r.top - el.offsetHeight - 1)}px`;
   el.addEventListener('keydown', (e) => {
     const all = [...el.querySelectorAll('button:not(:disabled)')];
@@ -192,6 +204,7 @@ export function menu(at, items, onclose) {
   });
   openMenu = { el, onclose, focus: document.activeElement };
   el.focus();
+  if (el.scrollHeight > el.clientHeight) el.querySelector('[aria-checked=true]')?.scrollIntoView({ block: 'center' });
 }
 
 addEventListener('pointerdown', (e) => {
@@ -206,11 +219,41 @@ addEventListener('resize', closeMenu);
 // ---------------------------------------------------------------- dialogs
 
 /**
- * Show a modal dialog. `buttons` is [label, result, class][]; `before(result)` may return
- * false to keep it open. `status` is shown beside the buttons. Resolves with the result, or
- * null when dismissed.
+ * Lets people move a dialog by its title. `spot` remembers where to: { left, top }, or nothing as
+ * long as it is in the middle. Without a transform, because that would take along the messages and
+ * menus inside of it.
  */
-export function dialog(title, body, buttons, { cls = '', before, status } = {}) {
+function movable(d, spot) {
+  const head = d.querySelector('header');
+  const put = () => {
+    if (spot.left === undefined) return;
+    // Enough of the title stays in sight to bring the dialog back.
+    spot.left = Math.min(Math.max(spot.left, 120 - d.offsetWidth), innerWidth - 120);
+    spot.top = Math.min(Math.max(spot.top, 0), innerHeight - head.offsetHeight);
+    Object.assign(d.style, { margin: '0', inset: `${spot.top}px auto auto ${spot.left}px` });
+  };
+  head.addEventListener('pointerdown', (e) => {
+    if (e.button || e.target.closest('button')) return;
+    const { left, top } = d.getBoundingClientRect();
+    const move = (m) => {
+      Object.assign(spot, { left: left + m.clientX - e.clientX, top: top + m.clientY - e.clientY });
+      put();
+    };
+    head.setPointerCapture(e.pointerId);
+    head.addEventListener('pointermove', move);
+    head.addEventListener('lostpointercapture', () => head.removeEventListener('pointermove', move), { once: true });
+  });
+  addEventListener('resize', put);
+  d.addEventListener('close', () => removeEventListener('resize', put));
+  put();
+}
+
+/**
+ * Show a modal dialog. `buttons` is [label, result, class][]; `before(result)` may return
+ * false to keep it open. `status` is shown beside the buttons. With a `spot`, people can move it,
+ * see `movable`. Resolves with the result, or null when dismissed.
+ */
+export function dialog(title, body, buttons, { cls = '', before, status, spot } = {}) {
   return new Promise((resolve) => {
     let result = null;
     const finish = async (r) => {
@@ -218,7 +261,7 @@ export function dialog(title, body, buttons, { cls = '', before, status } = {}) 
       result = r;
       d.close();
     };
-    const d = h('dialog', { class: `dialog ${cls}`, 'aria-label': title },
+    const d = h('dialog', { class: `dialog ${cls}${spot ? ' movable' : ''}`, 'aria-label': title },
       h('form', { method: 'dialog', onsubmit: (e) => { e.preventDefault(); const b = buttons.find((x) => x[2]?.includes('primary')); if (b) finish(b[1]); } },
         h('header', {}, h('h2', {}, title), button('', () => d.close(), { icon: 'clear', cls: 'flat', title: t('button.close') })),
         h('div', { class: 'dialog-body' }, body),
@@ -234,12 +277,13 @@ export function dialog(title, body, buttons, { cls = '', before, status } = {}) 
     });
     document.body.append(d);
     d.showModal();
+    if (spot) movable(d, spot);
     (d.querySelector('[autofocus]') || d.querySelector('footer .primary') || d).focus();
     d.querySelector('input[autofocus]')?.select();
   });
 }
 
-export const confirm = (title, text, action, danger) => dialog(title, h('p', {}, text),
+export const confirm = (title, text, action, danger) => dialog(title, h('div', { class: `asked${danger ? ' danger' : ''}` }, icon(danger ? 'warning' : 'question'), h('p', {}, text)),
   [[t('button.cancel'), false], [action, true, danger ? 'primary danger' : 'primary']], { cls: 'small' });
 
 export async function prompt(title, label, value) {
@@ -252,7 +296,7 @@ export async function prompt(title, label, value) {
 /** Name of a folder for headings and choices. */
 export function place(location) {
   const inside = (path) => (!path || path.startsWith('/') ? path || '' : `/${path}`);
-  if (location?.host) return `${location.type}://${location.host}${inside(location.path)}`;
+  if (location?.host) return `${location.type}://${location.host}${inside(location.path || location.folder)}`;
   if (location?.bucket) return `s3://${location.bucket}${inside(location.prefix)}`;
   return location?.path || location?.url || '';
 }

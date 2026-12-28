@@ -19,7 +19,7 @@ for (const d of [A, B, data]) mkdirSync(d, { recursive: true });
 const root = (id, path) => ({ id, location: { type: 'folder', path: path.replaceAll('/', '\\') } });
 writeFileSync(`${data}/settings.json`, JSON.stringify({ name: 'P', jobs: [{ id: 'k', name: 'Kill', roots: [root('a', A), root('b', B)] }] }));
 for (let n = 0; n < N; n++) put(A, n, 1);
-const once = () => spawnSync(cli, ['-s', '--data-dir', data], { encoding: 'utf8' });
+const once = () => spawnSync(cli, ['-s', '--data-dir', data], { encoding: 'utf8', maxBuffer: 1 << 28 });
 ok('first synchronization', once().status === 0);
 
 // a quarter each: changed in A, changed in B, deleted in A, deleted in B (every second one) or left alone; plus new files on both sides

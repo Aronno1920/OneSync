@@ -4,23 +4,25 @@
 mod commands;
 mod platform;
 mod splash;
+mod window;
 
 use onesync_core::cli::{self, Options};
 use onesync_core::config::DataDir;
+use onesync_core::edition;
 use onesync_core::engine::{Engine, Event};
 use onesync_core::i18n;
+use onesync_core::log;
 use onesync_core::model::LogLevel;
 use onesync_core::schedule::{run_exit_jobs, Scheduler};
 use onesync_core::session::Goal;
 use onesync_core::text;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalSize, RunEvent, Webview, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
 /// The developer, who is named in `Cargo.toml`.
@@ -38,18 +40,23 @@ struct Running {
 static READY: AtomicBool = AtomicBool::new(false);
 static WANTED: AtomicBool = AtomicBool::new(false);
 
-/// Bring the window to the front. While OneSync is still starting, this happens once it is ready.
+/// Open the window: maximized and in front. While OneSync is still starting, this happens once it
+/// is ready.
 fn show(app: &AppHandle) {
     WANTED.store(true, Ordering::SeqCst);
     if !READY.load(Ordering::SeqCst) {
         return;
     }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
-    splash::close();
+    let app = app.clone();
+    // Only from another thread does it wait for its turn. Windows reports that OneSync was started
+    // again in the middle of anything else, and that may just be the opening of the window.
+    std::thread::spawn(move || {
+        let to_open = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            window::open(&to_open);
+            splash::close();
+        });
+    });
 }
 
 /// The window is ready as soon as its page is, or after ten seconds, so that a problem with the
@@ -66,44 +73,6 @@ fn wait_for_page(app: &AppHandle, page: Receiver<()>) {
             show(&app);
         }
     });
-}
-
-/// The main window, if it starts maximized. The copy for automated tests does not.
-fn maximized_window(app: &AppHandle) -> Option<WebviewWindow> {
-    app.config().app.windows.first().filter(|w| w.maximized)?;
-    app.get_webview_window("main")
-}
-
-/// Keeps the size and position that the window has when it is not maximized.
-fn place_file(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|d| d.join(".window-state.json"))
-}
-
-fn last_place(app: &AppHandle) -> Option<[i32; 4]> {
-    serde_json::from_slice(&std::fs::read(place_file(app)?).ok()?).ok()
-}
-
-/// Before the window is shown: maximize it, whatever it was like at the last exit. This happens
-/// once. If the user restores the window, it stays that way, also after it has been hidden.
-fn maximize_at_start(app: &AppHandle) {
-    let Some(w) = maximized_window(app) else { return };
-    if let Some(p) = last_place(app) {
-        platform::set_window_place(&w, p);
-    }
-    let _ = w.maximize();
-    // The page gets the new size only when the window is shown, and would then jump.
-    if let Some((width, height)) = platform::maximized_size(&w) {
-        let page: &Webview = w.as_ref();
-        let _ = page.set_size(PhysicalSize::new(width, height));
-    }
-}
-
-fn remember_place(app: &AppHandle) {
-    let place = maximized_window(app).and_then(|w| platform::window_place(&w));
-    if let (Some(p), Some(file)) = (place, place_file(app)) {
-        let _ = file.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(file, serde_json::json!(p).to_string());
-    }
 }
 
 /// End the program in the background: jobs set to run at exit come first.
@@ -125,6 +94,7 @@ pub fn shut_down(app: &AppHandle) {
         if !light {
             run_exit_jobs(&eng);
         }
+        eng.log.flush();
         app.exit(app.state::<Running>().exit_code.load(Ordering::SeqCst));
     });
 }
@@ -158,6 +128,14 @@ fn on_event(app: &AppHandle, e: Event) {
                 note(&name, &text!("notification.decision").to_string());
             }
         }
+        Event::FreeOver => {
+            // The window tells it itself, also when it is still to come.
+            let window = app.get_webview_window("main").filter(|_| READY.load(Ordering::SeqCst));
+            let seen = window.map_or(WANTED.load(Ordering::SeqCst), |w| w.is_visible().unwrap_or(false));
+            if !seen {
+                note("OneSync", &edition::over().to_string());
+            }
+        }
         _ => {}
     }
 }
@@ -174,7 +152,7 @@ fn apply(app: &AppHandle, eng: &Arc<Engine>, o: &Options) -> onesync_core::Resul
         eng.pause_all(false);
     }
     if let Some(d) = &o.log_dir {
-        eng.log.set_path(d.join("onesync.log"));
+        eng.log.set_path(d.join(log::FILE));
     }
     if let Some(c) = &o.current {
         if let Some(j) = eng.find_jobs(std::slice::from_ref(c))?.first() {
@@ -305,6 +283,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             take_request,
             commands::info,
+            commands::activation,
+            commands::activate,
             commands::get_profile,
             commands::language,
             commands::describe_filters,
@@ -352,6 +332,10 @@ fn main() {
             let handle = app.handle().clone();
             let _ = APP.set(handle.clone());
             eng.log.add(LogLevel::Brief, text!("log.started"));
+            eng.respect_edition();
+            // Before anything can happen that is told in another way without a window. OneSync may
+            // have been started again in the meantime, so this must not take back a request.
+            WANTED.fetch_or(!hidden, Ordering::SeqCst);
             app.manage(Running {
                 scheduler: Mutex::new(Some(Scheduler::start(eng.clone(), options.light))),
                 light: options.light,
@@ -359,7 +343,7 @@ fn main() {
                 exit_code: AtomicI32::new(0),
             });
             build_tray(&handle)?;
-            maximize_at_start(&handle);
+            window::prepare(&handle, hidden);
             follow_language(&handle, &eng);
             // Keep the entries valid when the program has been moved or installed again.
             let wanted = eng.profile().settings;
@@ -405,13 +389,12 @@ fn main() {
         });
     // From here on, this is the only OneSync that is running. Without WebView2, a message follows
     // that must not be covered. The window of the copy for automated tests is there at once.
-    let waits = app.config().app.windows.first().is_some_and(|w| !w.visible);
-    if !hidden && waits && tauri::webview_version().is_ok() {
-        splash::open(last_place(app.handle()));
+    if !hidden && window::opens_maximized(app.handle()) && tauri::webview_version().is_ok() {
+        splash::open(window::first_screen(app.handle()).map(|s| s.free));
     }
     app.run(|app, e| {
         if let RunEvent::Exit = e {
-            remember_place(app);
+            window::remember(app);
         }
     });
 }

@@ -25,6 +25,12 @@ pub trait PartWriter: Send {
     fn write_part(&mut self, number: usize, at: u64, data: &[u8], pace: &mut Pace) -> Result<()>;
     /// Read what was written, from the storage and not from a cache where that is possible.
     fn read_back(&mut self, at: u64, buf: &mut [u8], pace: &mut Pace) -> Result<()>;
+    /// Checksum of what was written. Storages that can calculate it themselves need not send
+    /// everything back.
+    fn stored_hash(&mut self, at: u64, len: usize, buf: &mut Buffer, pace: &mut Pace) -> Result<Hash> {
+        self.read_back(at, buf.get(len), pace)?;
+        Ok(blake3::hash(buf.get(len)))
+    }
     /// Wait until everything written so far is on the storage.
     fn flush(&mut self) -> Result<()>;
     /// Take a part over from the version that the storage has, without sending it. Fails with
@@ -126,6 +132,10 @@ impl<'a> Pace<'a> {
         Self { ctl, toll: Toll::Limited, moved: 0 }
     }
 
+    pub fn control(&self) -> &'a Control {
+        self.ctl
+    }
+
     /// How much to move at most before saying so. Pause, stop and speed limit take effect in
     /// between.
     pub fn slice(&self) -> usize {
@@ -133,6 +143,16 @@ impl<'a> Pace<'a> {
             64 << 10
         } else {
             4 << 20
+        }
+    }
+
+    /// The same for access past the cache of the operating system. There, the size of a single
+    /// request decides about the speed: the disk serves every one of them separately.
+    pub fn unbuffered_slice(&self) -> usize {
+        if self.ctl.is_limited() {
+            self.slice()
+        } else {
+            64 << 20
         }
     }
 
@@ -309,8 +329,9 @@ impl Transfer<'_> {
 
     fn is_right(&self, n: usize, wanted: Option<Hash>, w: &mut dyn PartWriter, buf: &mut Buffer) -> Result<bool> {
         let (at, len) = self.layout.range(n);
-        self.request(Toll::Limited, |pace| w.read_back(at, buf.get(len), pace))?;
-        Ok(Some(blake3::hash(buf.get(len))) == wanted)
+        let mut stored = None;
+        self.request(Toll::Limited, |pace| w.stored_hash(at, len, buf, pace).map(|h| stored = Some(h)))?;
+        Ok(stored == wanted)
     }
 
     fn request(&self, toll: Toll, mut op: impl FnMut(&mut Pace) -> Result<()>) -> Result<()> {

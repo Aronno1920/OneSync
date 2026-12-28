@@ -34,7 +34,9 @@ const AHEAD: usize = 4 << 20;
 const AHEAD_LIMITED: usize = 64 << 10;
 /// Every server accepts requests of this size. Larger ones only if it says so.
 const REQUEST: u64 = 32 << 10;
-/// Copies a part of one open file to another one, all of it on the server. Since OpenSSH 9.0.
+/// OpenSSH for Windows answers longer ones several times more slowly if the way is long. Many
+/// short ones under way at the same time are as fast everywhere.
+const LONGEST_READ: u64 = 64 << 10;/// Copies a part of one open file to another one, all of it on the server. Since OpenSSH 9.0.
 const COPY_DATA: &str = "copy-data";
 const CONNECT_TIME: Duration = Duration::from_secs(20);
 /// Includes signing in, which some servers delay on purpose.
@@ -44,7 +46,7 @@ const LOGIN_TIME: Duration = Duration::from_secs(60);
 const ANSWER_TIME: Duration = Duration::from_secs(600);
 
 /// Runs everything that waits for a server. Threads that need an answer block until it is there.
-fn runtime() -> &'static Runtime {
+pub(crate) fn runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 8);
@@ -53,8 +55,25 @@ fn runtime() -> &'static Runtime {
     })
 }
 
-fn wait<T>(f: impl Future<Output = T>) -> T {
-    runtime().block_on(f)
+/// Block this thread until there is a result. In contrast to `block_on`, this also works in
+/// threads that belong to a runtime themselves, such as those of the window.
+pub(crate) fn wait<T>(f: impl Future<Output = T>) -> T {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let _inside = runtime().enter();
+    let waker = Arc::new(Unpark(std::thread::current())).into();
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut f = std::pin::pin!(f);
+    loop {
+        match f.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(result) => return result,
+            std::task::Poll::Pending => std::thread::park(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -172,7 +191,7 @@ async fn connect(s: &Server) -> Result<Link> {
         let (mut reads, mut writes) = (REQUEST, REQUEST);
         if has(LIMITS) {
             if let Ok(l) = sftp.limits().await {
-                (reads, writes) = (l.max_read_len.clamp(REQUEST, 255 << 10), l.max_write_len.clamp(REQUEST, 255 << 10));
+                (reads, writes) = (l.max_read_len.clamp(REQUEST, LONGEST_READ), l.max_write_len.clamp(REQUEST, 255 << 10));
             }
         }
         let is = |name: &[u8]| program.lock().starts_with(name);
@@ -792,7 +811,9 @@ impl Storage for SftpStorage {
     fn place(&self) -> Place {
         let place = Place { reads_parts: true, connections: CONNECTIONS, ..Place::remote(&self.pool.server.place()) };
         match self.pool.lease() {
-            Ok(l) if l.openssh => Place { writes_parts: true, takes_over: l.copies, one_writer: l.windows, ..place },
+            // Very old versions cannot say when something is on the disk, so there would be no
+            // point from which to continue.
+            Ok(l) if l.openssh && l.fsync => Place { writes_parts: true, takes_over: l.copies, one_writer: l.windows, ..place },
             _ => place,
         }
     }
@@ -1110,6 +1131,15 @@ impl Unfinished for Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_works_in_threads_of_another_runtime() {
+        let asked = || wait(async { tokio::time::timeout(Duration::from_millis(5), std::future::pending::<()>()).await.is_err() });
+        assert!(asked());
+        for mut other in [tokio::runtime::Builder::new_current_thread(), tokio::runtime::Builder::new_multi_thread()] {
+            assert!(other.build().unwrap().block_on(async { asked() }));
+        }
+    }
 
     #[test]
     fn fingerprints_are_the_same_however_they_are_written() {

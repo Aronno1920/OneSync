@@ -39,6 +39,11 @@ fn catalogs() -> Vec<(String, Map<String, Value>)> {
     all
 }
 
+/// Whether a file such as `de-AT.json` only contains what differs from `de.json`.
+fn regional(code: &str, all: &[(String, Map<String, Value>)]) -> bool {
+    code.split_once('-').is_some_and(|(general, _)| all.iter().any(|(c, _)| c == general))
+}
+
 /// The names in `{ }`.
 fn placeholders(s: &str) -> BTreeSet<String> {
     s.split('{').skip(1).filter_map(|x| x.split_once('}')).map(|(name, _)| name.to_string()).collect()
@@ -54,7 +59,10 @@ fn forms(v: &Value) -> Vec<(&str, &str)> {
 
 /// The plural forms that a language needs for the numbers that occur in practice.
 fn needed_forms(code: &str) -> BTreeSet<&'static str> {
-    let rules = PluralRules::create(code.parse::<LanguageIdentifier>().unwrap(), PluralRuleType::CARDINAL).unwrap();
+    let rules = [code, code.split('-').next().unwrap()]
+        .into_iter()
+        .find_map(|c| PluralRules::create(c.parse::<LanguageIdentifier>().unwrap(), PluralRuleType::CARDINAL).ok())
+        .unwrap();
     (0..=200usize)
         .map(|n| match rules.select(n).unwrap() {
             PluralCategory::ZERO => "zero",
@@ -75,7 +83,7 @@ fn every_translation_is_complete_and_has_the_same_values() {
     let mut wrong = vec![];
     for (code, entries) in &all {
         let needed = needed_forms(code);
-        for key in english.keys().filter(|k| !entries.contains_key(*k)) {
+        for key in english.keys().filter(|k| !regional(code, &all) && !entries.contains_key(*k)) {
             wrong.push(format!("{code}: {key} is missing"));
         }
         for (key, value) in entries {
@@ -94,7 +102,12 @@ fn every_translation_is_complete_and_has_the_same_values() {
             }
             let wanted = placeholders(forms(original).iter().find(|(f, _)| *f == "other").map_or("", |(_, s)| s));
             for (form, s) in forms(value) {
-                if s.trim().is_empty() || s.trim() != s {
+                // Many languages separate thousands with a space.
+                if key == "number.separator" {
+                    if s.chars().count() != 1 || s == " " {
+                        wrong.push(format!("{code}: {key} is not a single character that keeps the number together"));
+                    }
+                } else if s.trim().is_empty() || s.trim() != s {
                     wrong.push(format!("{code}: {key} is empty, or begins or ends with a space"));
                 }
                 let mut has = placeholders(s);
@@ -109,14 +122,19 @@ fn every_translation_is_complete_and_has_the_same_values() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(all.len() >= 4 && english.len() > 800, "{} languages, {} entries", all.len(), english.len());
+    assert!(all.len() >= 45 && english.len() > 1000, "{} languages, {} entries", all.len(), english.len());
 }
 
 #[test]
 fn texts_are_translated_and_not_only_copied() {
     let all = catalogs();
     let english = all.iter().find(|(c, _)| c == "en").unwrap().1.clone();
-    for (code, entries) in all.iter().filter(|(c, _)| c != "en") {
+    for (code, entries) in all.iter().filter(|(c, _)| regional(c, &all)) {
+        let general = &all.iter().find(|(c, _)| code.starts_with(&format!("{c}-"))).unwrap().1;
+        let repeated: Vec<_> = entries.iter().filter(|(k, v)| general.get(*k) == Some(v)).map(|(k, _)| k).collect();
+        assert!(repeated.is_empty(), "{code} repeats the general language: {repeated:?}");
+    }
+    for (code, entries) in all.iter().filter(|(c, _)| !c.starts_with("en")) {
         let same = |k: &str| entries.get(k) == english.get(k);
         // Sentences that are still in English. Single words may be the same, such as "System".
         let copied: Vec<_> = english
@@ -133,11 +151,27 @@ fn the_best_language_is_found() {
     for (wanted, found) in [
         ("de", "de"),
         ("DE", "de"),
-        ("de-AT", "de"),
+        ("de-AT", "de-AT"),
         ("de_CH", "de"),
         ("es-419", "es"),
         ("bn-BD", "bn"),
-        ("en-GB", "en"),
+        ("en-GB", "en-GB"),
+        ("en-US", "en"),
+        ("nb-NO", "nb"),
+        ("no", "nb"),
+        ("nn-NO", "nn"),
+        ("pt", "pt-PT"),
+        ("pt-AO", "pt-PT"),
+        ("pt-br", "pt-BR"),
+        ("sr-Latn-RS", "sr-Latn"),
+        ("sr-Cyrl-RS", "sr-Latn"),
+        ("uz-Latn-UZ", "uz-Latn"),
+        ("uz-Cyrl-UZ", "uz-Cyrl"),
+        ("zh-CN", "zh-Hans"),
+        ("zh-Hans-SG", "zh-Hans"),
+        ("zh-TW", "zh-Hant"),
+        ("zh_HK", "zh-Hant"),
+        ("zh-Hant-MO", "zh-Hant"),
         ("tlh", "en"),
         ("", "en"),
         ("../../x", "en"),
@@ -146,17 +180,50 @@ fn the_best_language_is_found() {
         assert_eq!(resolve(wanted), found, "{wanted}");
     }
     // Whatever this computer uses, there is a language for it.
-    assert!(languages().iter().any(|(c, _)| *c == resolve(SYSTEM)));
+    assert!(languages().iter().any(|(c, ..)| *c == resolve(SYSTEM)));
 }
 
 #[test]
 fn languages_are_offered_under_their_own_names() {
     let _alone = alone("de");
     let all = languages();
-    for (code, name) in [("bn", "বাংলা"), ("de", "Deutsch"), ("en", "English"), ("es", "Español")] {
-        assert!(all.contains(&(code, name.to_string())), "{all:?}");
+    for wanted in [("bn", "বাংলা", "Bengali"), ("de", "Deutsch", "German"), ("en", "English", "English"), ("es", "Español", "Spanish")] {
+        assert!(all.contains(&wanted), "{all:?}");
     }
-    assert!(!all.iter().any(|(c, _)| *c == PSEUDO), "the language for tests is not offered");
+    assert!(!all.iter().any(|(c, ..)| *c == PSEUDO), "the language for tests is not offered");
+    let own: BTreeSet<_> = all.iter().map(|(_, name, _)| *name).collect();
+    assert_eq!(own.len(), all.len(), "two languages have the same name");
+}
+
+/// The languages of Allway Sync under the same names and in the same order, and Bengali.
+#[test]
+fn the_menu_has_every_language() {
+    let wanted = "Arabic, Armenian, Bengali, Bulgarian, Chinese (Simplified), Chinese (Traditional), Croatian, Czech, Danish, \
+        Dutch, English, English - United Kingdom, Estonian, Finnish, French, German, German - Austria, Greek - Greece, Hebrew, \
+        Hungarian, Indonesian, Italian, Japanese, Korean, Latvian, Lithuanian, Macedonian, Norwegian, \
+        Norwegian (Nynorsk) - Norway, Polish, Portuguese, Portuguese - Brazil, Romanian, Russian, Serbian (Latin) - Serbia, \
+        Slovak, Slovenian, Spanish, Swedish - Sweden, Thai, Turkish, Ukrainian - Ukraine, Uzbek (Cyrillic) - Uzbekistan, \
+        Uzbek (Latin) - Uzbekistan, Vietnamese";
+    let names: Vec<_> = languages().into_iter().map(|(_, _, english)| english).collect();
+    assert_eq!(names, wanted.split(", ").collect::<Vec<_>>());
+}
+
+#[test]
+fn a_region_only_says_what_is_different() {
+    let _alone = alone("en-GB");
+    assert_eq!(text!("serve.left", address = "x").to_string(), "x has left", "from the general language");
+    assert_eq!(text!("menu.sync_all").to_string(), "Synchronise all");
+    set_language("de-AT");
+    assert_eq!(text!("run.no_error").to_string(), "Kein Fehler", "not in English");
+}
+
+#[test]
+fn some_languages_are_written_from_right_to_left() {
+    let _alone = alone("en");
+    for (code, ..) in languages() {
+        set_language(code);
+        assert_eq!(current().right_to_left, ["ar", "he"].contains(&code), "{code}");
+    }
 }
 
 #[test]
@@ -291,20 +358,27 @@ fn everything_follows_the_choice_and_keeps_it() {
     assert_eq!((current().code.as_str(), summary(&rig).as_str()), ("de", "Erfolgreich abgeschlossen"));
     // The command line reads the same setting before anything else is opened.
     assert_eq!(DataDir::language(Some(rig.data())), "de");
-    // The file keeps the words of the time when it was written.
+    // The database keeps the words of the time when they were written.
     assert!(rig.eng.start(&id, Goal::Synchronize, false).unwrap().join().unwrap());
-    let file = fs::read_to_string(rig.eng.log.path()).unwrap();
-    assert!(file.contains("Synchronizing started") && file.contains("Synchronisierung gestartet"), "{file}");
+    let file = rig.tmp.path().join("log.txt");
+    assert!(rig.eng.log.export(&file).unwrap());
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("Synchronizing started") && text.contains("Synchronisierung gestartet"), "{text}");
 }
 
 #[test]
 fn settings_without_or_with_an_unknown_language() {
     let _alone = alone("en");
-    // As written before there were languages.
+    set_language("de");
+    // As written before there were languages: English, whatever Windows uses.
     let rig = Rig::new(r#"{"settings":{"theme":"dark"}}"#);
     let s = rig.eng.profile().settings;
-    assert_eq!((s.language.as_str(), s.theme), (SYSTEM, Theme::Dark));
-    assert_eq!(current().code, resolve(SYSTEM));
+    assert_eq!((s.language.as_str(), s.theme), ("en", Theme::Dark));
+    assert_eq!(current().code, "en");
+    assert_eq!(DataDir::language(Some(rig.data().join("none"))), "en", "at the very first start");
+    // Who wants the language of Windows can still choose it.
+    rig.choose(SYSTEM);
+    assert_eq!((rig.reopen().eng.profile().settings.language.as_str(), current().code.as_str()), (SYSTEM, resolve(SYSTEM).as_str()));
     // Perhaps from a later version: English now, and the setting is kept.
     let rig = Rig::new(r#"{"settings":{"language":"xx-new"}}"#);
     assert_eq!(current().code, "en");

@@ -1,6 +1,12 @@
-# OneSync 1.2.0: test report
+# OneSync 1.3.2: test report
 
-**Result:** all 535 automated checks passed on 28 December 2026, and so did 44 checks of the finished files in `dist`, which include an update from version 1.1.0. Two more of those need a screen and were skipped, because Remote Desktop was not connected: that the splash screen moves and that it is in front of other windows. Both passed with version 1.1.0, and that part has not changed. Some situations could not be tested here, above all real networks, separate SSDs and hard disks, a real removable drive and a second computer. They are listed under [Not tested](#not-tested).
+**Version 1.3.2** differs from 1.3.1 only in the menu bar: the *Language* menu and the icon in front of the menus were removed by decision of the owner. The language is chosen in the options. Tested again on 28 December 2026, without failures: all eight window tests (202 checks), 164 views in English, the texts, the 15 tests of the translations, and the finished files (53 checks) with an update from version 1.3.1. The rest of the engine and of the tests was not run again, because nothing in it has changed. The new form of `tests\window\7-language.mjs` was tried with three languages.
+
+**Version 1.3.1** differs from 1.3.0 only in the installer, which now installs OneSync for all users in `C:\Program Files`, and in the version number. Therefore only the finished files were tested again, on 28 December 2026: all 53 checks passed with an update from version 1.3.0, and again with one from 1.2.0. In an earlier run from 1.2.0, two checks of the size and position of the window failed, probably because somebody was using the computer; they passed when it was repeated. Unless something else is said, the rest of this report is about version 1.3.0.
+
+**Result for version 1.3.0:** all 556 automated checks that were run passed on 28 December 2026, and so did all 49 checks of the finished files in `dist`, which include an update from version 1.2.0. The walk through the windows in other languages than English was left out by decision of the owner. Some situations could not be tested here, above all real networks, separate SSDs and hard disks, a real removable drive and a second computer. Both are listed under [Not tested](#not-tested).
+
+New since version 1.2.0: the appearance of all windows, 41 more languages, and the free edition with its Pro activation.
 
 ## Environment
 
@@ -16,38 +22,52 @@ No personal files are involved. The engine tests work in temporary folders, all 
 
 | Part | Checks | Failed | What is tested |
 |---|---|---|---|
-| Engine | 219 | 0 | Comparing, deciding, filters, old versions, settings, languages, locks; every way of transferring files, checkpoints, servers; starting by itself; complete synchronizations of temporary folders and test servers |
+| Engine | 239 | 0 | Comparing, deciding, filters, old versions, settings, languages, locks, activation; every way of transferring files, checkpoints, servers; starting by itself; complete synchronizations of temporary folders and test servers |
 | Texts | 6 | 0 | Every text that the program uses exists, and every setting has an explanation of its own |
-| Console program | 26 | 0 | Options, exit codes, groups, names in other scripts, portable mode, damaged settings, two starts at once, offering a folder |
+| Console program | 33 | 0 | Options, exit codes, groups, names in other scripts, portable mode, damaged settings, two starts at once, offering a folder, the end of the free edition |
 | Interruption | 9 | 0 | Killing the program while it works, see below |
-| Window: review | 25 | 0 | Creating a job, changing directions, conflicts, deletions, filters from the list, finding, selecting, *About OneSync* |
+| Window: review | 27 | 0 | Creating a job, changing directions, conflicts, deletions, filters from the list, finding, selecting, *About OneSync* |
 | Window: questions | 17 | 0 | Every way to answer, stop or discard a question |
 | Window: options | 35 | 0 | Groups, titles and explanations on all 12 pages; saving, themes, groups of jobs, three folders, export and import, history |
 | Window: Windows | 12 | 0 | Typed paths, start at logon, Explorer menu, Task Scheduler |
 | Window: filters | 33 | 0 | The two tabs, checking rules and paths, the same result in the analysis and when synchronizing |
-| Window: sizes | 27 | 0 | The layout in seven sizes from 860 × 560 to 3840 × 2097 |
+| Window: sizes | 34 | 0 | The layout in seven sizes from 860 × 560 to 3840 × 2097 |
 | Window: servers | 16 | 0 | The settings for SFTP, WebDAV, S3 and OneSync on another computer; wrong access codes; a synchronization with an offered folder |
-| Languages | 47 | 0 | Changing and keeping the language; 150 views each in German, Spanish, Bengali and a test language with longer texts, searched for words that are cut off, overlap or are not translated |
-| Life cycle | 23 | 0 | Closing to the notification area, exit, command line, second start, folder dialog |
+| Window: activation | 28 | 0 | The days of the free edition, their end, wrong and right activation keys |
+| Every window in English | 2 | 0 | 166 views, searched for words that are cut off or overlap |
+| Life cycle | 25 | 0 | Closing to the notification area, exit, command line, second start, folder dialog, end of the free edition while the window is hidden |
 | Automatic starts | 15 | 0 | At program start, when files change, at intervals, at a set time, when idle |
 | One file of 5 GB | 9 | 0 | Copying, killing and continuing |
 | 100,000 files | 16 | 0 | Time, memory and the list in the window |
-| Finished files | 44, and 2 skipped | 0 | Properties, splash screen and maximized window; both programs with and without installation, the installer, an update from version 1.1.0, uninstalling |
+| Finished files (1.3.2) | 53 | 0 | Properties, splash screen and maximized window; both programs with and without installation, the installer, an update from version 1.3.1, and before that from 1.3.0 and 1.2.0, uninstalling |
 
-*Languages* was run again after the others. The first time, the script took example addresses such as `server.example.com` in empty fields for texts that had been forgotten. That was corrected in the script; the program stayed the same.
+The first run ended at *Interruption*. *Console program* before it had simulated the end of the free edition, and nothing had set the days back, so OneSync refused to run the job. That was corrected in `run-all.ps1`; the program stayed the same, and everything was run again.
 
-To repeat them:
+**Appearance.** The windows were also looked at in pictures of the real program: the main window in light and dark colors and mirrored in Arabic, the options, menus, messages, the activation and the smallest window. The contrast of all texts was calculated in the design before it was built in, with the same colors: at least 4.8 to 1.
+
+To repeat the tests:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tests\run-all.ps1 -Full    # the table above
+powershell -ExecutionPolicy Bypass -File tests\run-all.ps1 -Full    # the table above, and changing the language
+powershell -ExecutionPolicy Bypass -File tests\languages.ps1 en     # every window in English
 powershell -ExecutionPolicy Bypass -File tests\release.ps1          # the finished files in dist
 ```
 
-With `-From <older installer>`, the second command also tests the update from that version.
+With `-From <older installer>`, the last command also tests the update from that version.
 
-**Servers.** The ignored engine test `real_servers` was run by hand against rclone 1.76 on the same computer, with SFTP, WebDAV and S3: files of all sizes return unchanged, and whole jobs work. SFTP was also tried with OpenSSH for Windows. The automated tests contain small servers of their own that can lose connections, damage data and change files at the wrong moment.
+**Servers.** For version 1.2.0, and not again since, the ignored engine test `real_servers` was run by hand against rclone 1.76 on the same computer, with SFTP, WebDAV and S3: files of all sizes return unchanged, and whole jobs work. SFTP was also tried with OpenSSH for Windows. The automated tests contain small servers of their own that can lose connections, damage data and change files at the wrong moment.
 
 **Transfer engine.** Which way of copying is how fast, and what follows from it, is in [05-transfer-engine.md](05-transfer-engine.md).
+
+## Changes that are not released yet
+
+Made after version 1.3.3 on 29 December 2026: size and time of a copy appear in the list as soon as it is there; the options are a fifth lower and can be moved by their title; the event log is an SQLite database instead of a text file, and the window shows 100 lines of it at first.
+
+These parts were run with a build that contains them, without failures: all 248 engine tests, *Texts*, *Console program*, *Interruption*, all window tests except *Window: Windows*, *Life cycle*, *Automatic starts* and *100,000 files*. In the first of two complete runs of the engine tests, `a_run_by_hand_replaces_one_that_was_due` failed once, while other programs were being built. It did not fail again, neither in 180 runs with these changes nor in 180 without them. Not run: *Window: Windows*, *One file of 5 GB*, the walk through the windows, and the finished files. The new texts in 42 languages were not reviewed by native speakers and not looked at in the window.
+
+Copying 100,000 files took 29.4 s, `robocopy /MT:4` 32.0 s. The database then had 17.8 MB for 100,017 messages. It has no size limit.
+
+On a large screen, *Transfers* and *Synchronization rules* now scroll as well, because the options are lower.
 
 ## Automatic synchronization, 28 December 2026
 
@@ -89,12 +109,16 @@ They are described in sections 7 to 10 of the [architecture document](02-archite
 | Settings are kept between starts | `every_setting_survives_a_restart`, `settings_without_or_with_an_unknown_language` |
 | Inclusion and exclusion filters are separate, and exclusion wins | `exclusion_wins_over_inclusion`, `the_explanation_is_what_happens`, `filters_are_applied_and_explained_in_every_step`, *Window: filters* |
 | Rules that cannot work are refused with the reason | `mistakes_are_explained`, `unusable_filters_are_refused_unless_they_are_old`, *Window: filters* |
-| Every text is translated, and the language changes without a restart | `every_translation_is_complete_and_has_the_same_values`, `everything_follows_the_choice_and_keeps_it`, *Languages* |
-| Longer texts fit | *Languages*, in the usual and in the smallest window |
+| Every text is translated, and the language changes without a restart | `every_translation_is_complete_and_has_the_same_values`, `everything_follows_the_choice_and_keeps_it` |
+| Longer texts fit | Not tested in this version, see [Not tested](#not-tested) |
+| The free edition works for 10 days, then jobs need an activation key | `ten_days_from_the_first_start`, `only_the_end_of_the_free_edition_keeps_jobs_from_running`, `a_key_activates_one_computer`, `the_general_key_is_recognized_in_every_spelling_and_no_other_one_is`, *Window: activation*, *Console program*, *Life cycle* |
 | The window starts maximized and has the usual buttons. Restored or moved, it stays that way | *Finished files*, with the installed program |
 | A small animated splash screen is shown until the window is ready | *Finished files*, with the installed program. `all_words_fit` measures its words in every language, at 100 to 300 % |
 | bdSpark is named as the developer | *Finished files* (properties of the programs, list of programs in Windows), *Window: review* (About OneSync) |
 | The layout fits every window size, without unnecessary scrolling | *Window: sizes* |
+| Size and time of a copy are in the list as soon as it is there | `copies_have_their_size_and_time_in_the_list`, *Window: review* |
+| The options leave a fifth of the height free and can be moved by their title | *Window: sizes*, *Window: options* |
+| The event log keeps every message in an SQLite database, and the window shows 100 lines at first | `memory_is_limited_and_the_database_keeps_everything`, `messages_are_stored_soon_and_at_the_latest_at_the_end`, `two_programs_write_the_same_database`, `trouble_is_told_once_and_nothing_is_lost`, *Window: options*, *Console program*, *Life cycle* |
 
 ## Safety rules
 
@@ -128,37 +152,50 @@ The program was killed 25 times at random moments while it copied, replaced and 
 
 - No file was ever half written, lost or duplicated.
 - The previous version was always kept or still in place.
-- About 4,000 unfinished copies were seen after the kills, more than in version 1.1.0, because small files are now stored in groups. The following starts removed all of them.
+- About 4,600 unfinished copies were seen after the kills, because small files are stored in groups. The following starts removed all of them.
 
 The same was done with a file of 5 GB that was just being replaced: the old version stayed in place, the next start completed the new one, and the unfinished copy was removed.
 
 ## Speed and memory
 
-| 100,000 files in 1,000 folders, 286 MB | Version 1.1.0 | Version 1.2.0 | Memory in 1.2.0 |
+| 100,000 files in 1,000 folders, 286 MB | Version 1.1.0 | Version 1.2.0 | Version 1.3.0 | Memory in 1.3.0 |
+|---|---|---|---|---|
+| First analysis | 0.8 s | 0.9 s | 0.9 s | 104 MB |
+| Copying everything | 54.9 s | 31.7 s | 31.7 s | 166 MB |
+| Analysis when nothing changed | 1.3 s | 1.1 s | 1.1 s | 190 MB |
+| For comparison: `robocopy /MT:4` copying everything | 25.6 s | 26.6 s | 23.5 s | 55 MB |
+
+Since version 1.2.0, OneSync also reads back every copy and compares its checksum, which version 1.1.0 did only on request.
+
+| One file of 5 GB | Version 1.2.0 | Version 1.3.0 | Memory in 1.3.0 |
 |---|---|---|---|
-| First analysis | 0.8 s | 0.9 s | 104 MB |
-| Copying everything | 54.9 s | 31.7 s | 167 MB |
-| Analysis when nothing changed | 1.3 s | 1.1 s | 191 MB |
-| For comparison: `robocopy /MT:4` copying everything | 25.6 s | 26.6 s | 55 MB |
+| Copying and verifying | 52.9 s | 69.5 s | 73 MB |
+| Replacing it after the program was killed halfway | 52.3 s | 45.9 s | 73 MB |
+| For comparison: `robocopy` | 39.4 s | 47.7 s | 5 MB |
 
-Version 1.2.0 also reads back every copy and compares its checksum, which version 1.1.0 did only on request.
+Times for large files depend on how busy the disk is with other programs, as those of `robocopy` show, and can only be compared within one run. With version 1.1.0, on a much less busy disk, they were 6.3 s, and 3.1 s for `robocopy`. A comparison under equal conditions is in the document on the transfer engine.
 
-| One file of 5 GB in version 1.2.0 | Time | Memory |
+| Window with 101,020 rows | Version 1.2.0 | Version 1.3.0 |
 |---|---|---|
-| Copying and verifying | 52.9 s | 73 MB |
-| Replacing it after the program was killed halfway | 52.3 s | 73 MB |
-| For comparison: `robocopy` | 39.4 s | 5 MB |
-
-The times for large files cannot be compared with those of version 1.1.0 (6.3 s and `robocopy` 3.1 s): the disk was much less busy then. A comparison under equal conditions is in the document on the transfer engine.
-| Window with 101,020 rows | Time |
-|---|---|
-| Analysis until the list is shown | 660 ms |
-| Jumping to any place in the list | 57 to 67 ms |
-| Sorting | 166 to 179 ms |
-| Finding | 272 ms |
-| Selecting everything | 66 ms |
+| Analysis until the list is shown | 660 ms | 650 ms |
+| Jumping to any place in the list | 57 to 67 ms | 21 to 66 ms |
+| Sorting | 166 to 179 ms | 163 to 194 ms |
+| Finding | 272 ms | 285 ms |
+| Selecting everything | 66 ms | 65 ms |
 
 ## Defects found and fixed
+
+**In version 1.3.0, still in it and fixed in 1.3.1**
+
+| Defect | Found by |
+|---|---|
+| The installer put OneSync into `AppData\Local` for one user, instead of `Program Files` with icons for all users | User report |
+
+**While version 1.3.0 was made**
+
+| Defect | Found by |
+|---|---|
+| A stray "00" stood beside messages that need no answer | Looking at the pictures |
 
 **In version 1.2.0, before it was finished**
 
@@ -225,7 +262,8 @@ The times for large files cannot be compared with those of version 1.1.0 (6.3 s 
 
 ## Not tested
 
-- **The translations** were not reviewed by native speakers of German, Spanish and Bengali. The tests only show that they are complete and fit into the windows.
+- **The translations** were not reviewed by native speakers. The tests only show that they are complete.
+- **Other languages than English in the new windows.** The script that looks for cut-off and overlapping texts was run in English only. Pictures of two windows in Arabic were looked at. Before the new appearance, these languages had never been checked in the windows either: Chinese (both), Polish, Portuguese (both), Romanian, Russian, Serbian, Slovak, Slovenian, Swedish, Thai, Turkish, Ukrainian, Uzbek (both) and Vietnamese. `tests\languages.ps1 <code>` checks one language, `-All` all of them.
 - **Real removable drives and card readers,** and starting a job when one is connected. Unplugging and recognizing a drive by its serial number were tested with a virtual disk. OneSync keeps the watched folder open, so Windows may refuse to remove a drive safely until OneSync is closed.
 - **Real networks and providers.** SFTP, WebDAV, S3 and the direct transfer between two computers with OneSync were only tried on one computer, partly over a simulated slow line. Real cloud providers, firewalls and lines that lose data are untested.
 - **SSDs and hard disks separately,** and sharing data on ReFS. This computer has one RAID volume with NTFS.
@@ -233,6 +271,8 @@ The times for large files cannot be compared with those of version 1.1.0 (6.3 s 
 - **Several screens, and scaling other than 100 %.** The layout was tested at 1280 × 657, which is what a screen of 1920 × 1080 leaves at 150 %. The splash screen was drawn at 150 and 200 % and looked at, but not shown by Windows at these sizes.
 - **Animations in Windows.** They are switched off on this server, as is usual for Remote Desktop. The splash screen moves all the same. Its fading in and out, which needs them, was only tried in a small program of its own.
 - **Other versions of Windows** than Windows Server 2022.
+- **Installing without being an administrator.** The question of Windows for administrator rights was not seen, because the tests ran with these rights. An update when somebody else has to enter their password was not tried; a copy for one user then stays and has to be uninstalled by hand.
+- **Tasks with a saved password** (*Run whether user is logged on or not*) during an update from version 1.3.0 or older. That such a task keeps working with the old console program was only tried with a task that Windows refused to change for another reason.
 - **Linux and macOS:** the engine and the console program compile for both but have never run there. The desktop program was built for Windows only.
 - **Logging on to Windows** with *Start OneSync at logon* turned on. Only the entry was checked, and that the hidden window is maximized when it is opened.
 - **The menu of the icon** in the notification area.

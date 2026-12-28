@@ -2,6 +2,7 @@
 . "$PSScriptRoot\common.ps1"
 $native = [OneSyncTest.Native]
 $stop = @{ manual = 'stop'; auto = 'stop' }
+function Read-EventLog([string]$DataDir) { @(node "$PSScriptRoot\log.mjs" "$DataDir\onesync-log.db") -join "`n" }
 
 Reset-WindowFolders
 New-EmptyFolder "$window\left"
@@ -45,13 +46,33 @@ foreach ($t in @(
     Stop-TestApp $p
 }
 Write-Check 'the good job was carried out' (Test-Path "$window\C\Docs\readme.txt")
-Write-Check 'unknown options are reported in the log' ((Get-Content "$window\data\onesync.log" -Raw) -match 'unknown option --nonsense')
+Write-Check 'unknown options are reported in the log' ((Read-EventLog "$window\data") -match 'unknown option --nonsense')
 $p = Start-TestApp '-s', 'bad', '-es', '-m'
 Start-Sleep 6
 Write-Check 'failure, -es: stays open' (-not $p.HasExited)
 Stop-TestApp $p
 $p = Start-TestApp '-setcur_job', 'bad', '-m'
 Invoke-WindowScript 'shown-job'
+Stop-TestApp $p
+
+'-- the free edition ends while the window is hidden'
+Reset-WindowFolders
+$p = Start-TestApp '-m'
+Invoke-WindowScript 'ready'
+$native::Close($native::WindowOf($p.Id, $title))
+Start-Sleep 2
+Clear-Notifications $testId
+& "$bin\onesync-keys.exe" --free-edition 10 "$window\data"
+$over = '10 days of the free edition are over'
+for ($i = 0; $i -lt 80 -and (Read-EventLog "$window\data") -notmatch $over; $i++) { Start-Sleep 1 }
+Write-Check 'the log says so' ((Read-EventLog "$window\data") -match $over)
+if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications -ErrorAction SilentlyContinue).ToastEnabled -eq 0) {
+    'skip a notification says so: they are switched off in Windows'
+} else {
+    for ($i = 0; $i -lt 50 -and -not (Get-Notifications $testId); $i++) { Start-Sleep -Milliseconds 100 }
+    $told = (Get-Notifications $testId) -join '; '
+    Write-Check 'a notification says so' ($told -match $over) $told
+}
 Stop-TestApp $p
 
 '-- folder dialog and Explorer menu'
@@ -93,7 +114,7 @@ try {
         [void]$third.WaitForExit(15000)
         Stop-TestApp $third
         for ($i = 0; $i -lt 100 -and -not (Test-Path "$window\C\Docs\readme.txt"); $i++) { Start-Sleep -Milliseconds 100 }
-        $log = Get-Content "$window\data\OneSync\onesync.log" -Raw
+        $log = Read-EventLog "$window\data\OneSync"
         Write-Check 'the first program does the job' ((Test-Path "$window\C\Docs\readme.txt") -and ([regex]::Matches($log, 'OneSync started')).Count -le 1) $log
         Invoke-WindowScript 'explorer-menu-second'
         Stop-TestApp $first

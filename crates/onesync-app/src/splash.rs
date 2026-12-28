@@ -1,7 +1,7 @@
 //! The small animated window that is shown until the main window is ready. It is drawn with GDI+,
 //! which is part of Windows, because a web page would appear only when most of the wait is over.
 
-use onesync_core::text;
+use onesync_core::{i18n, text};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -16,6 +16,7 @@ static CLOSED: AtomicBool = AtomicBool::new(false);
 struct Words {
     slogan: String,
     developer: String,
+    right_to_left: bool,
 }
 
 impl Words {
@@ -24,6 +25,7 @@ impl Words {
         Self {
             slogan: text!("welcome.title").to_string(),
             developer: text!("about.developer", company = crate::COMPANY).to_string(),
+            right_to_left: i18n::current().right_to_left,
         }
     }
 }
@@ -106,18 +108,22 @@ mod imp {
         size: f32,
         color: u32,
         area: RectF,
+        /// Near is where a line begins, which depends on the direction of the text.
         align: gdip::StringAlignment,
+        right_to_left: bool,
     }
 
     pub(super) fn texts(w: &Words) -> [Text<'_>; 4] {
         let area = |x, y, width, height| RectF { X: x, Y: y, Width: width, Height: height };
-        let (font, size) = ("Segoe UI", 12.0);
+        let (font, size, right_to_left) = ("Segoe UI", 12.0, w.right_to_left);
+        // The developer where a line begins, the version at the other end.
+        let (developer, version, end) = if right_to_left { (92.0, 18.0, gdip::StringAlignmentNear) } else { (18.0, 312.0, gdip::StringAlignmentFar) };
         [
-            Text { words: "OneSync", font: "Segoe UI Semibold", size: 34.0, color: WHITE, area: area(20.0, 117.0, 360.0, 48.0), align: gdip::StringAlignmentCenter },
+            Text { words: "OneSync", font: "Segoe UI Semibold", size: 34.0, color: WHITE, area: area(20.0, 117.0, 360.0, 48.0), align: gdip::StringAlignmentCenter, right_to_left: false },
             // Two lines, for languages that need more words.
-            Text { words: &w.slogan, font, size: 14.0, color: 0xD9FF_FFFF, area: area(30.0, 163.0, 340.0, 38.0), align: gdip::StringAlignmentCenter },
-            Text { words: &w.developer, font, size, color: 0xBFFF_FFFF, area: area(18.0, 223.0, 290.0, 17.0), align: gdip::StringAlignmentNear },
-            Text { words: env!("CARGO_PKG_VERSION"), font, size, color: 0xBFFF_FFFF, area: area(312.0, 223.0, 70.0, 17.0), align: gdip::StringAlignmentFar },
+            Text { words: &w.slogan, font, size: 14.0, color: 0xD9FF_FFFF, area: area(30.0, 163.0, 340.0, 38.0), align: gdip::StringAlignmentCenter, right_to_left },
+            Text { words: &w.developer, font, size, color: 0xBFFF_FFFF, area: area(developer, 223.0, 290.0, 17.0), align: gdip::StringAlignmentNear, right_to_left },
+            Text { words: env!("CARGO_PKG_VERSION"), font, size, color: 0xBFFF_FFFF, area: area(version, 223.0, 70.0, 17.0), align: end, right_to_left: false },
         ]
     }
 
@@ -242,8 +248,8 @@ mod imp {
                 let faint = (1 + (SHADOW as u32 - n) / 4) << 24;
                 self.block(grown(RectF { Y: 3.0, ..CARD }, n as f32 - 3.0), 10.0 + n as f32, faint, faint);
             }
-            self.block(CARD, 10.0, 0xFF3A_8F8D, 0xFF1C_6664);
-            self.block(grown(CARD, -1.0), 9.0, 0xFF14_7070, 0xFF0B_4B4C);
+            self.block(CARD, 10.0, 0xFF2A_7577, 0xFF13_5053);
+            self.block(grown(CARD, -1.0), 9.0, 0xFF10_5659, 0xFF0B_3A3D);
             self.block(LINE, 1.5, 0x33FF_FFFF, 0x33FF_FFFF);
             texts(words).iter().for_each(|t| self.text(t));
             self.dots().to_vec()
@@ -288,6 +294,11 @@ mod imp {
             gdip::GdipStringFormatGetGenericTypographic(&mut plain);
             gdip::GdipCloneStringFormat(plain, &mut layout);
             gdip::GdipSetStringFormatAlign(layout, t.align);
+            if t.right_to_left {
+                let mut flags = 0;
+                gdip::GdipGetStringFormatFlags(layout, &mut flags);
+                gdip::GdipSetStringFormatFlags(layout, flags | gdip::StringFormatFlagsDirectionRightToLeft);
+            }
             gdip::GdipSetStringFormatTrimming(layout, gdip::StringTrimmingEllipsisWord);
             act(face, layout);
             gdip::GdipDeleteStringFormat(layout);
@@ -385,7 +396,7 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     pub fn show(words: &super::Words, _place: Option<[i32; 4]>) {
-        let _ = (&words.slogan, &words.developer);
+        let _ = (&words.slogan, &words.developer, words.right_to_left);
     }
 }
 
@@ -400,7 +411,7 @@ mod tests {
         imp::with_gdip(|| {
             for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
                 let picture = imp::Picture::new(imp::size(scale), scale).unwrap();
-                for code in i18n::languages().iter().map(|(code, _)| *code).chain(["qps-ploc"]) {
+                for code in i18n::languages().iter().map(|(code, ..)| *code).chain(["qps-ploc"]) {
                     i18n::set_language(code);
                     let words = Words::now();
                     assert!(words.developer.contains("bdSpark"), "{code}: {}", words.developer);
@@ -408,7 +419,7 @@ mod tests {
                         assert!(picture.fits(&t), "{code}, scaling {scale}: {}", t.words);
                     }
                 }
-                let words = Words { slogan: "Keep folders the same ".repeat(9), developer: "Developed by ".repeat(9) };
+                let words = Words { slogan: "Keep folders the same ".repeat(9), developer: "Developed by ".repeat(9), right_to_left: false };
                 let fits = imp::texts(&words).map(|t| picture.fits(&t));
                 assert_eq!(fits, [true, false, false, true], "too long texts have to be noticed");
             }

@@ -2,6 +2,7 @@
 
 use crate::error::{Error, Result};
 use crate::i18n::{self, Text};
+use crate::log;
 use crate::model::{new_id, AppSettings, Job, Profile};
 use crate::secret;
 use crate::text;
@@ -43,7 +44,7 @@ impl DataDir {
     pub fn language(explicit: Option<PathBuf>) -> String {
         let text = Self::find(explicit).and_then(|d| fs::read_to_string(d.settings()).ok());
         let settings = text.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-        settings.and_then(|s| Some(s["settings"]["language"].as_str()?.into())).unwrap_or_else(|| i18n::SYSTEM.into())
+        settings.and_then(|s| Some(s["settings"]["language"].as_str()?.into())).unwrap_or_else(|| i18n::FALLBACK.into())
     }
     pub fn settings(&self) -> PathBuf {
         self.0.join("settings.json")
@@ -52,7 +53,13 @@ impl DataDir {
         self.0.join("state.db")
     }
     pub fn log(&self) -> PathBuf {
-        self.0.join("onesync.log")
+        self.0.join(log::FILE)
+    }
+    pub fn activation(&self) -> PathBuf {
+        self.0.join("activation.txt")
+    }
+    pub fn free_edition(&self) -> PathBuf {
+        self.0.join("free-edition.txt")
     }
     pub fn locks(&self) -> PathBuf {
         self.0.join("locks")
@@ -71,6 +78,11 @@ pub fn load(path: &Path) -> Result<(Profile, Vec<Text>)> {
         .map_err(|e| {
             Error::other(text!("error.settings_damaged", path = path.display().to_string(), error = e.to_string()))
         })?;
+    // Saved before the event log was a database. 500 lines in the window were the default then,
+    // so nobody has chosen them.
+    if text.contains("\"log_to_file\"") && profile.settings.log_items == 500 {
+        profile.settings.log_items = AppSettings::default().log_items;
+    }
     let mut notes = Vec::new();
     for job in &mut profile.jobs {
         for root in &mut job.roots {
@@ -100,7 +112,7 @@ fn to_json(value: &impl Serialize) -> Result<String> {
     serde_json::to_string_pretty(value).map_err(|e| Error::other(e.to_string()))
 }
 
-fn write_atomic(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
     let io = |e| Error::io(e, path.display());
@@ -195,6 +207,20 @@ mod tests {
         // Unknown and missing fields are fine.
         fs::write(&path, r#"{"jobs":[{"name":"x","future":1}]}"#).unwrap();
         assert_eq!(load(&path).unwrap().0.jobs[0].name, "x");
+    }
+
+    #[test]
+    fn the_old_number_of_log_lines_makes_way_for_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let lines = |settings: &str| {
+            fs::write(&path, format!(r#"{{"settings":{{{settings}}}}}"#)).unwrap();
+            load(&path).unwrap().0.settings.log_items
+        };
+        assert_eq!(lines(r#""log_items":500,"log_to_file":true,"log_max_mb":10"#), 100);
+        assert_eq!(lines(r#""log_items":1000,"log_to_file":true,"log_max_mb":10"#), 1000);
+        assert_eq!(lines(r#""log_items":500"#), 500);
+        assert_eq!(lines(""), 100);
     }
 
     #[test]

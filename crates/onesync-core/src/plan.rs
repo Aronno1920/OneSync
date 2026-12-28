@@ -38,6 +38,8 @@ pub enum SideState {
     New,
     Deleted,
     Absent,
+    /// Copied here since the analysis.
+    Synced,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +119,7 @@ impl Item {
                 .filter(|t| *t != s)
                 .filter(|t| match &self.sides[*t].entry {
                     None => true,
+                    Some(_) if self.sides[*t].state == SideState::Synced => true,
                     Some(_) => {
                         self.group[*t] != self.group[s]
                             && (rules.propagate_modifications || self.overridden)
@@ -357,7 +360,7 @@ pub fn same_time(a: i64, b: i64) -> bool {
     a.abs_diff(b) <= TIME_TOLERANCE as u64
 }
 
-fn hour_apart(a: &Entry, b: &Entry) -> bool {
+pub(crate) fn hour_apart(a: &Entry, b: &Entry) -> bool {
     a.kind == b.kind
         && a.size == b.size
         && ((a.mtime - b.mtime).abs() - HOUR).abs() <= TIME_TOLERANCE

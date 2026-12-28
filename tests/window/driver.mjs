@@ -79,6 +79,16 @@ const click = async (selector, text, { button = 'left', held } = {}) => {
   await sleep(150);
 };
 
+/** Press the button of the mouse on an element and move it from there. */
+const drag = async (selector, dx, dy) => {
+  const { x, y } = await ev(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: Math.max(r.x, 0) + 10, y: r.y + r.height / 2 }; })()`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+  for (const part of [0.3, 0.7, 1]) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + dx * part, y: y + dy * part, button: 'left', buttons: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + dx, y: y + dy, button: 'left', clickCount: 1 });
+  await sleep(150);
+};
+
 // ---- helpers that know OneSync
 
 /** Open the options at a page. */
@@ -91,7 +101,7 @@ const dialogClosed = async () => { await waitFor(`!document.querySelector('dialo
 /** The control of a setting in the topmost dialog, by the name that its texts have. `kind` tells several apart; CHECKBOX is the one in front of the name. */
 const CHECKBOX = ':scope > input';
 const control = (setting, kind = 'input,select') => `[...document.querySelectorAll('dialog[open]')].pop().querySelector('[data-setting="${setting}"]').querySelector(${JSON.stringify(kind)})`;
-/** Change a control the way a user does. For lists and radio buttons, `value` is the beginning of a choice. */
+/** Change a control the way a user does. For lists and radio buttons, `value` is a choice or the beginning of one. */
 const set = (element, value) => ev(`(() => {
   const e = ${element}, v = ${JSON.stringify(value)};
   if (e.type === 'checkbox') { if (e.checked !== v) e.click(); return; }
@@ -101,7 +111,11 @@ const set = (element, value) => ev(`(() => {
     r.click();
     return;
   }
-  if (e.tagName === 'SELECT') { e.selectedIndex = [...e.options].findIndex((o) => o.text.startsWith(v)); if (e.selectedIndex < 0) throw new Error('no option ' + v); }
+  if (e.tagName === 'SELECT') {
+    const o = [...e.options].find((x) => x.text === v) ?? [...e.options].find((x) => x.text.startsWith(v));
+    if (!o) throw new Error('no option ' + v);
+    e.selectedIndex = o.index;
+  }
   else { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); }
   e.dispatchEvent(new Event('change', { bubbles: true }));
 })()`);
@@ -123,7 +137,7 @@ const createJob = async (name, ...folders) => {
 
 try {
   const script = (await import(pathToFileURL(process.argv[2]))).default;
-  await script({ root, ev, shot, resize, key, type, click, sleep, waitFor, ok, text, state, errors, ready, setFolder, createJob, openOptions, showPage, dialogClosed, control, CHECKBOX, set });
+  await script({ root, ev, shot, resize, key, type, click, drag, sleep, waitFor, ok, text, state, errors, ready, setFolder, createJob, openOptions, showPage, dialogClosed, control, CHECKBOX, set });
 } catch (e) {
   failures++;
   console.log('ERROR', e.message || e);

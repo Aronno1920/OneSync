@@ -3,9 +3,10 @@
 //  - with the artificial language "qps-ploc", no text comes from anywhere but the catalogs:
 //    it encloses each of them in ⟦ ⟧ and makes them longer
 // languages.ps1 prepares the jobs.
-import { unlinkSync, writeFileSync, utimesSync } from 'node:fs';
+import { readdirSync, readFileSync, unlinkSync, writeFileSync, utimesSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 
-const inspect = (data, marked) => {
+const inspect = (data, marked, languages) => {
   const wrong = new Set();
   const top = [...document.querySelectorAll('dialog[open]')].pop();
   const scope = document.querySelector('.menu') || top || document.body;
@@ -13,13 +14,16 @@ const inspect = (data, marked) => {
 
   // ---- texts that are not in the catalogs
   const foreign = (s) => {
+    if (languages.includes(s)) return null;
     let before;
     do { before = s; s = s.replace(/⟦[^⟦⟧]*⟧/g, ' '); } while (s !== before);
     for (const d of data) s = s.replaceAll(d, ' ');
     // Variables, units, keys and the program itself have the same name everywhere.
     return s.replace(/%\w+%|<[\w ]+>|\b(OneSync|[KMGT]B|[AP]M|F\d+)\b/g, ' ').match(/\p{L}{2,}/gu);
   };
-  const fixed = (e) => e.closest('code, [data-setting="general.language"] option');
+  const fixed = (e) => e.closest('code, .link, [data-setting="general.language"] option');
+  // Addresses, names of computers and folders, and fingerprints that show what an entry looks like.
+  const example = (text) => /^(https:\/\/\S+|SHA256:.*|[a-z\d]+([-.\/][a-z\d]+)*)$/.test(text);
   if (marked) {
     const walk = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
@@ -27,7 +31,7 @@ const inspect = (data, marked) => {
       if (!fixed(e) && e.closest('body') && foreign(walk.currentNode.data)) say('not translated', e, walk.currentNode.data);
     }
     for (const e of scope.querySelectorAll('[title],[aria-label],[placeholder]')) {
-      for (const a of ['title', 'aria-label', 'placeholder']) if (!fixed(e) && foreign(e.getAttribute(a) || '')) say(`${a} not translated`, e, e.getAttribute(a));
+      for (const a of ['title', 'aria-label', 'placeholder']) if (!fixed(e) && !(a === 'placeholder' && example(e.placeholder)) && foreign(e.getAttribute(a) || '')) say(`${a} not translated`, e, e.getAttribute(a));
     }
   }
 
@@ -95,18 +99,22 @@ const inspect = (data, marked) => {
   return [...wrong];
 };
 
+// Every language has its own name in the options, whatever the current one is.
+const LOCALES = new URL('../../locales/', import.meta.url);
+const names = readdirSync(LOCALES).map((f) => JSON.parse(readFileSync(new URL(f, LOCALES), 'utf8'))['language.name']);
+
 export default async ({ root, ev, shot, resize, key, type, click, sleep, waitFor, ok, ready, openOptions, showPage, dialogClosed }) => {
   const code = process.env.ONESYNC_LANGUAGE;
   const marked = code.startsWith('qps');
   await ready();
   // Names of jobs, files and drives stay as they are.
   const drives = (await ev(`window.__TAURI__.core.invoke('drives')`)).map((d) => d.label).filter(Boolean);
-  const data = [root, 'Documents', 'Pictures', 'Nightly', 'Projects', 'Docs', 'Backup', '1234-ABCD', 'readme', 'photo', 'plan', 'only-b', 'txt', 'jpg', 'tmp', 'bak', 'nowhere', 'onesync.log', 'data', ...drives];
+  const data = [root, 'Documents', 'Pictures', 'Nightly', 'Projects', 'Docs', 'Backup', '1234-ABCD', 'readme', 'photo', 'plan', 'only-b', 'txt', 'jpg', 'tmp', 'bak', 'nowhere', 'onesync-log.db', 'data', ...drives];
   let checked = 0;
   const failed = [];
   const look = async (name, picture) => {
     await sleep(250);
-    const wrong = await ev(`(${inspect})(${JSON.stringify(data)}, ${marked})`);
+    const wrong = await ev(`(${inspect})(${JSON.stringify(data)}, ${marked}, ${JSON.stringify(names)})`);
     checked++;
     if (wrong.length) { failed.push(name); console.log(`FAIL ${code}, ${name}\n     ${wrong.slice(0, 12).join('\n     ')}`); }
     if (picture || wrong.length) await shot(`9-${code}-${name.replace(/\W+/g, '-')}`);
@@ -158,10 +166,21 @@ export default async ({ root, ev, shot, resize, key, type, click, sleep, waitFor
       await ev(`document.querySelector('dialog[open] details')?.setAttribute('open', '')`);
       await click('dialog[open] .button-row .btn'); await sleep(600); await look(`folder settings ${n}${size}`, !size); await escape();
     }
+    for (const kind of ['sftp', 'webdav', 's3', 'onesync']) {
+      await ev(`(() => { const e = document.querySelectorAll('#folders .card')[1].querySelector('select'); e.value = '${kind}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`); await open();
+      await look(`folder settings ${kind}${size}`, !size); await escape();
+    }
     for (const [combination, name] of [['n', 'new job'], ['r', 'rename job'], ['d', 'delete job']]) { await key(combination, 'ctrl'); await open(); await look(`${name}${size}`); await escape(); }
-    for (const [m, n, name] of [['tools', 2, 'history'], ['tools', 3, 'statistics'], ['help', 1, 'about']]) {
+    for (const [m, n, name] of [['tools', 2, 'history'], ['tools', 3, 'statistics'], ['help', 1, 'activation'], ['help', 2, 'about']]) {
       await click(`#menubar [data-menu="menu.${m}"]`); await ev(`document.querySelectorAll('.menu .menu-item')[${n}].click()`); await open(); await look(`${name}${size}`); await escape();
     }
+
+    await click('#menubar [data-menu="menu.help"]'); await ev(`document.querySelectorAll('.menu .menu-item')[1].click()`); await open();
+    for (const [wrong, name] of [['1234', 'incomplete key'], [`04${'1'.repeat(102)}`, 'wrong key']]) {
+      await ev(`document.querySelector('.activation-key input').select()`); await type(wrong); await key('Enter');
+      await waitFor(`!document.querySelector('.problem').hidden`); await look(`${name}${size}`, !size);
+    }
+    await escape();
 
     // Analysis with a question, results, synchronization, and a job that fails.
     let clock = Date.now() / 1000 - 5000 - width;
@@ -171,7 +190,7 @@ export default async ({ root, ev, shot, resize, key, type, click, sleep, waitFor
     await analyze(); await waitFor(`document.querySelectorAll('.message.open').length > 0 && document.querySelector('#footer').hidden`); await sleep(400);
     await look(`question${size}`, true);
     for (const id of await ev(`[...document.querySelectorAll('#tabs .tab')].map((x) => x.dataset.tab)`)) { await click(`#tabs [data-tab="${id}"]`); await look(`list ${id}${size}`); }
-    await click('#tabs .tab'); await sleep(300);
+    await click('#tabs [data-tab="all"]'); await sleep(300);
     await click('.tr:nth-child(3) .name'); await look(`one selected${size}`);
     await click('.tr:nth-child(3) .name', undefined, { button: 'right' }); await look(`context menu${size}`, !size); await key('Escape');
     await click('.tr .dir'); await look(`direction of an item${size}`); await key('Escape');
@@ -186,5 +205,13 @@ export default async ({ root, ev, shot, resize, key, type, click, sleep, waitFor
   }
   for (let n = 0; n < 2; n++) { await key('d', 'ctrl'); await open(); await click('dialog[open] footer .primary'); await dialogClosed(); }
   await look('no jobs, small', true); await resize(1180, 780); await look('no jobs');
+  // The free edition on its last day, and afterwards.
+  for (const [days, name] of [[9, 'last day'], [10, 'time over']]) {
+    execFileSync(`${root}\\..\\bin\\onesync-keys.exe`, ['--free-edition', String(days), `${root}\\data`]);
+    for (const [size, width, height] of [['', 1180, 780], [', small', 860, 560]]) {
+      await resize(width, height); await key('F5'); await waitFor(`document.querySelector('#edition').matches('.over') === ${days === 10}`); await look(`${name}${size}`);
+      await click('#edition'); await open(); await look(`activation, ${name}${size}`, !size); await escape();
+    }
+  }
   ok(`${code}: ${checked} views checked`, !failed.length, failed.join(', '));
 };

@@ -2,7 +2,7 @@
 // reports, export and import.
 import { existsSync, readFileSync } from 'node:fs';
 
-export default async ({ root, ev, shot, key, type, click, sleep, waitFor, ok, text, errors, ready, setFolder, createJob, openOptions, showPage, dialogClosed, control, CHECKBOX, set }) => {
+export default async ({ root, ev, shot, key, type, click, drag, sleep, waitFor, ok, text, errors, ready, setFolder, createJob, openOptions, showPage, dialogClosed, control, CHECKBOX, set }) => {
   const [A, B, C] = ['A', 'B', 'C'].map((d) => `${root}\\${d}`);
   const profile = () => JSON.parse(readFileSync(`${root}\\data\\settings.json`, 'utf8'));
   const opened = () => waitFor(`document.querySelector('dialog[open]')`);
@@ -13,7 +13,7 @@ export default async ({ root, ev, shot, key, type, click, sleep, waitFor, ok, te
   console.log('-- every page');
   await click('#job-head button', 'Options'); await opened();
   const pages = await ev(`[...document.querySelectorAll('.options-nav button')].map((b) => [b.dataset.page, b.textContent])`);
-  ok('all pages are there', pages.map(([id]) => id).join() === 'general,interface,log,actions,jobs,rules,automatic,filters,versions,handling,job_actions', pages.join());
+  ok('all pages are there', pages.map(([id]) => id).join() === 'general,interface,log,transfers,actions,jobs,rules,automatic,filters,versions,handling,job_actions', pages.join());
   for (const [n, [id, name]] of pages.entries()) {
     await showPage(id); await shot(`${20 + n}-${id}`);
     // Every control sits in a group, and has a name and an explanation.
@@ -58,9 +58,10 @@ export default async ({ root, ev, shot, key, type, click, sleep, waitFor, ok, te
   await showPage('jobs'); await click('.options-page button', 'Add group'); await second();
   await type('Nightly'); await key('Enter'); await sleep(300);
   await ev(`document.querySelector('dialog[open] .options-page .columns input[type=checkbox]').click()`);
-  await showPage('log'); await set(control('log.items'), '777'); await set(control('log.level'), 'Errors only');
-  const usable = () => ev(`!${control('log.max_size')}.disabled`);
-  await set(control('log.to_file'), false); const without = await usable(); await set(control('log.to_file'), true);
+  await showPage('log'); ok('100 lines in the window at first', (await ev(`${control('log.items')}.value`)) === '100');
+  await set(control('log.items'), '777'); await set(control('log.level'), 'Errors only');
+  const usable = () => ev(`!${control('log.items')}.disabled`);
+  await set(control('log.show'), false); const without = await usable(); await set(control('log.show'), true);
   ok('what depends on a checkbox can only be changed while it is on', !without && await usable());
   await showPage('interface'); await set(control('interface.theme'), 'Dark');
   await click('dialog[open] footer button', 'OK'); await dialogClosed(); await shot('41-dark');
@@ -74,6 +75,25 @@ export default async ({ root, ev, shot, key, type, click, sleep, waitFor, ok, te
   ok('summary next to the job name', (await text('#job-head')).includes('every 1 hour') && (await text('#job-head')).includes('No filters'), await text('#job-head'));
   await openOptions('rules'); await shot('41-dark-options'); await set(control('rules.verify'), false); await key('Escape'); await dialogClosed();
   ok('Escape changes nothing', profile().jobs[0].rules.verify === true);
+
+  console.log('-- moving the options');
+  const at = () => ev(`(() => { const r = document.querySelector('dialog[open]').getBoundingClientRect(); return [r.left, r.top, innerWidth - r.right, innerHeight - r.bottom].map(Math.round); })()`);
+  const title = 'dialog[open] form > header h2';
+  await openOptions('general'); await sleep(200);
+  const middle = await at();
+  ok('in the middle at first', Math.abs(middle[0] - middle[2]) <= 1 && Math.abs(middle[1] - middle[3]) <= 1, middle.join());
+  await drag(title, -120, 40); await shot('41-moved');
+  const moved = await at();
+  ok('the title moves them', moved[0] === middle[0] - 120 && moved[1] === middle[1] + 40 && moved[2] === middle[2] + 120, `${middle} -> ${moved}`);
+  await click('dialog[open] footer button', 'Apply'); await sleep(600);
+  ok('they stay there after Apply', (await at()).join() === moved.join(), (await at()).join());
+  await drag(title, -5000, -5000); await sleep(100);
+  const corner = await ev(`(() => { const r = document.querySelector('dialog[open]').getBoundingClientRect(); return [Math.round(r.right), Math.round(r.top)]; })()`);
+  ok('the title cannot leave the window', corner.join() === '120,0', corner.join());
+  await click('dialog[open] form > header button'); await dialogClosed();
+  await openOptions('general'); await sleep(200);
+  ok('in the middle again next time', (await at()).join() === middle.join(), (await at()).join());
+  await key('Escape'); await dialogClosed();
 
   console.log('-- direction');
   await click('.direction'); await click('.menu-item', 'One-way from 1'); await sleep(500);

@@ -5,25 +5,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// A folder of our own inside one that somebody else has chosen. Disappears with everything in it.
-pub struct Area(pub PathBuf);
-
-impl Area {
-    pub fn new(inside: &Path, name: &str) -> io::Result<Self> {
-        let dir = inside.join(format!("onesync-bench-{}-{name}", std::process::id()));
-        fs::create_dir(&dir)?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for Area {
-    fn drop(&mut self) {
-        if let Err(e) = remove(&self.0) {
-            eprintln!("Please delete {} yourself: {e}", self.0.display());
-        }
-    }
-}
-
 /// Virus scanners and the search index may still be looking at files that have just been written.
 pub fn remove(dir: &Path) -> io::Result<()> {
     for _ in 0..20 {

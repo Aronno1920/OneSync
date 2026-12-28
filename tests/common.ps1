@@ -5,7 +5,12 @@ $bin = "$work\bin"
 $window = "$work\window"     # folders of the window tests: data, A, B, C, shots
 $title = 'OneSync automated test'
 $testId = 'app.onesync.test'
-$noScreen = 'there is no screen, because Remote Desktop is disconnected or the computer is locked'
+# Where the test copy keeps the beginning of the free edition. Every test script begins with all days.
+$days = 'HKCU:\Software\bdSpark\OneSync test copy'
+function Reset-Days { Remove-Item $days -Recurse -Force -ErrorAction SilentlyContinue }
+Reset-Days
+$activation = ''             # a key for the profiles that are saved, if the program should be activated
+$noScreen = 'there is no screen, because Remote Desktop is disconnected or minimized, or the computer is locked'
 
 function Write-Check([string]$Name, [bool]$Passed, $Detail = '') {
     if ($Passed) { "ok   $Name" } else { "FAIL $Name   <<$Detail>>" }
@@ -31,10 +36,12 @@ function Save-Profile([string]$DataDir, $Jobs, $Groups = @(), $Settings = @{}) {
     if (-not $Settings.ContainsKey('language')) { $Settings = $Settings + @{ language = 'en' } }
     $content = @{ name = 'Test'; settings = $Settings; jobs = @($Jobs); groups = @($Groups) }
     Save-Text "$DataDir\settings.json" ($content | ConvertTo-Json -Depth 9)
+    if ($activation) { Save-Text "$DataDir\activation.txt" $activation }
 }
 
 # Small folders to start with: A has more than B, C is empty.
 function Reset-WindowFolders {
+    Reset-Days
     New-EmptyFolder "$window\data", "$window\A", "$window\B", "$window\C"
     Save-Profile "$window\data" @()
     New-Item -ItemType Directory -Force "$window\shots", "$window\A\Projects", "$window\A\Docs", "$window\B\Docs" | Out-Null
@@ -64,6 +71,19 @@ function Clear-Notifications([string]$Sender) {
     Remove-Item "HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\$Sender" -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# Removes what Windows and WebView2 keep for a copy. Its browser processes need a moment to end.
+function Remove-Traces([string]$Sender) {
+    Clear-Notifications $Sender
+    Reset-Days
+    Remove-Item "HKCU:\Software\Classes\AppUserModelId\$Sender" -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($d in "$env:LOCALAPPDATA\$Sender", "$env:APPDATA\$Sender") {
+        for ($i = 0; $i -lt 20 -and (Test-Path $d); $i++) {
+            cmd /c "rd /s /q `"$d`" 2>nul"
+            if (Test-Path $d) { Start-Sleep -Milliseconds 500 }
+        }
+    }
+}
+
 # Runs a console program and reports its time and highest memory use.
 function Measure-Run([string]$Title, [string]$Program, [string]$Arguments, [int]$Good) {
     $p = New-Object Diagnostics.Process
@@ -85,7 +105,7 @@ function Invoke-WindowScript([string]$Name) {
 
 if (-not ('OneSyncTest.Native' -as [type])) {
     Add-Type @"
-using System; using System.Runtime.InteropServices; using System.Text;
+using System; using System.Runtime.InteropServices; using System.Text; using System.Threading;
 namespace OneSyncTest {
   public static class Native {
     delegate bool Each(IntPtr h, IntPtr l);
@@ -101,6 +121,9 @@ namespace OneSyncTest {
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Box r);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Box r);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int value, int size);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint n, ref Box b, uint f);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref Screen s);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int n);
@@ -124,7 +147,8 @@ namespace OneSyncTest {
     /// Without a screen, windows cannot come to the front or be photographed.
     public static bool HasScreen() { IntPtr d = OpenInputDesktop(0, false, 1); return d != IntPtr.Zero && CloseDesktop(d); }
     public static bool InFront(IntPtr h) { return GetForegroundWindow() == h; }
-    public static bool Visible(IntPtr h) { return IsWindowVisible(h); }
+    /// Windows can hold a window back that it calls visible. Then nobody can see it.
+    public static bool Visible(IntPtr h) { int held; return IsWindowVisible(h) && (DwmGetWindowAttribute(h, 14, out held, 4) != 0 || held == 0); }
     public static void Close(IntPtr h) { PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero); }
     /// What the buttons in the title bar send.
     public static void Restore(IntPtr h) { PostMessage(h, 0x112, (IntPtr)0xF120, IntPtr.Zero); }
@@ -139,11 +163,40 @@ namespace OneSyncTest {
       var s = new Screen(); s.Size = Marshal.SizeOf(s); GetMonitorInfo(MonitorFromWindow(h, 2), ref s); free = s.Free;
       return new[] { free.Left - w.Left, free.Top - w.Top, w.Right - free.Right, w.Bottom - free.Bottom };
     }
-    /// Maximized, and covering the whole screen except for the taskbar.
+    /// Maximized, covering the whole screen except for the taskbar, and covered by its page.
     public static bool Fills(IntPtr h) {
-      Box w, free;
+      Box w, free, inside, page = new Box();
       foreach (int n in Over(h, out w, out free)) if (n < 0 || n > 20) return false;
-      return IsZoomed(h);
+      GetClientRect(h, out inside);
+      EnumChildWindows(h, (c, l) => { GetWindowRect(c, out page); return false; }, IntPtr.Zero);
+      return IsZoomed(h) && page.Right - page.Left == inside.Right && page.Bottom - page.Top == inside.Bottom;
+    }
+    /// Notes what the user gets to see of the window of a program, until "Watched" is called.
+    static Thread eye; static volatile bool open; static int complete, other, gone;
+    public static void Watch(uint pid) {
+      complete = other = gone = 0; open = true;
+      eye = new Thread(() => {
+        IntPtr h = IntPtr.Zero;
+        for (bool before = false; open; Thread.Sleep(1)) {
+          if (h == IntPtr.Zero) h = WindowOf(pid, "OneSync");
+          bool now = Visible(h) && !IsIconic(h);
+          if (now) { if (Fills(h)) complete++; else other++; } else if (before) gone++;
+          before = now;
+        }
+      });
+      eye.IsBackground = true; eye.Start();
+    }
+    /// What was wrong, or nothing if it was complete at every moment since it appeared.
+    public static string Watched() {
+      open = false; eye.Join();
+      return complete > 0 && other + gone == 0 ? "" : "complete " + complete + " times, incomplete " + other + " times, disappeared " + gone + " times";
+    }
+    /// What the taskbar leaves free of the main screen: left, top, right and bottom.
+    public static int[] Free() { var b = new Box(); SystemParametersInfo(0x30, 0, ref b, 0); return new[] { b.Left, b.Top, b.Right, b.Bottom }; }
+    /// Changed for a moment, it is like another screen. Other programs are not told.
+    public static void SetFree(int left, int top, int right, int bottom) {
+      var b = new Box(); b.Left = left; b.Top = top; b.Right = right; b.Bottom = bottom;
+      SystemParametersInfo(0x2F, 0, ref b, 0);
     }
     /// Completely on the screen, except for the invisible borders for changing the size.
     public static bool OnScreen(IntPtr h) {

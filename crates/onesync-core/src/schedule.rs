@@ -1,26 +1,26 @@
-//! Automatic synchronization: decides once per second which jobs are due.
+//! Automatic synchronization: decides once per second which jobs are due, and has the folders of
+//! those watched that start when files change (see [`crate::watch`]).
 
 use crate::engine::Engine;
 use crate::i18n::Text;
-use crate::model::{AtTime, Job, Location, LogLevel, Root};
+use crate::model::{AtTime, Job, Location, LogLevel};
 use crate::session::Goal;
-use crate::storage::{local, SERVICE_DIR, TEMP_SUFFIX};
+use crate::storage::local;
 use crate::text;
-use crate::vars;
+use crate::watch::Guard;
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeZone};
-use notify::{RecursiveMode, Watcher};
-use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// How often to look for drives, and for folders that are missing or could not be watched.
+/// How often to look for drives.
 const RECHECK: Duration = Duration::from_secs(10);
-/// The same for servers: one that is switched off can block every look for many seconds.
-const RECHECK_SERVER: Duration = Duration::from_secs(60);
+/// How often to look whether the free edition still works.
+const EDITION: Duration = Duration::from_secs(60);
+/// How long the end of the program waits for guards. One may be waiting for a server.
+const FAREWELL: Duration = Duration::from_secs(3);
 
 pub struct Scheduler {
     stop: Option<Sender<()>>,
@@ -32,18 +32,26 @@ impl Scheduler {
     pub fn start(eng: Arc<Engine>, light: bool) -> Self {
         let (stop, stopped) = mpsc::channel::<()>();
         let thread = std::thread::spawn(move || {
+            // First of all, so that no change is missed. Looking at the drives can take a while.
+            let mut guards = Guards::default();
+            guards.follow(&eng);
             let mut clock = Clock::new();
+            let mut free = FreeEdition::default();
+            free.follow(&eng);
             if !light {
                 for j in eng.profile().jobs.iter().filter(|j| j.automation.on_start) {
-                    launch(&eng, j, "schedule.program_started");
+                    let _ = launch(&eng, j, "schedule.program_started");
                 }
             }
             loop {
-                clock.tick(&eng);
+                guards.follow(&eng);
+                free.follow(&eng);
+                clock.tick(&eng, &guards);
                 if stopped.recv_timeout(Duration::from_secs(1)) != Err(mpsc::RecvTimeoutError::Timeout) {
                     break;
                 }
             }
+            guards.end();
         });
         Self { stop: Some(stop), thread: Some(thread) }
     }
@@ -72,45 +80,85 @@ pub fn run_exit_jobs(eng: &Arc<Engine>) {
     }
 }
 
-/// `why` is the key of the reason.
-fn launch(eng: &Arc<Engine>, job: &Job, why: &'static str) -> bool {
-    // Refusals are temporary (busy, paused, under review); the caller tries again.
-    let ok = eng.start(&job.id, Goal::Synchronize, true).is_ok();
-    if ok {
+/// `why` is the key of the reason. Refusals are temporary, so the caller tries again. They come
+/// with the key of what to say about them, unless the job is running, which everybody can see.
+fn launch(eng: &Arc<Engine>, job: &Job, why: &'static str) -> Result<(), Option<&'static str>> {
+    let session = eng.session(&job.id);
+    if eng.start(&job.id, Goal::Synchronize, true).is_ok() {
         eng.log.job(LogLevel::Brief, &job.name, text!("schedule.automatic", why = Text::key(why)));
+        Ok(())
+    } else if eng.edition().check().is_err() {
+        Err(Some("schedule.hold.free_over"))
+    } else if eng.is_paused() {
+        Err(Some("schedule.hold.paused"))
+    } else if session.is_under_review() {
+        Err(Some("schedule.hold.reviewed"))
+    } else {
+        Err(None)
     }
-    ok
 }
 
-/// A folder of a job and where it is now.
-#[derive(Clone, PartialEq)]
-struct Place {
-    root: String,
-    path: PathBuf,
-    /// Changes there start the job. Not so for the destinations of a one-way job.
-    watched: bool,
+/// Tells the user once when the days of the free edition are over. Otherwise, people who never open
+/// the window would not notice that their jobs no longer run.
+#[derive(Default)]
+struct FreeEdition {
+    checked: Option<Instant>,
+    over: bool,
 }
 
-struct Watch {
-    places: Vec<Place>,
-    /// Those that did not exist when last checked.
-    missing: Vec<Place>,
-    /// Kept alive to receive events. `None` when nothing could be watched.
-    watcher: Option<notify::RecommendedWatcher>,
-    checked: Instant,
-    changed: Arc<Mutex<Option<Instant>>>,
-    /// The log already says what the job is waiting for.
-    told: bool,
+impl FreeEdition {
+    fn follow(&mut self, eng: &Engine) {
+        if self.checked.is_some_and(|t| t.elapsed() < EDITION) {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        let result = eng.edition().check();
+        if let (Err(e), false) = (&result, self.over) {
+            eng.log.add(LogLevel::Warning, e);
+            eng.free_over();
+        }
+        self.over = result.is_err();
+    }
 }
 
-impl Watch {
-    fn needs_check(&self) -> bool {
-        let incomplete = self.watcher.is_none() || !self.missing.is_empty();
-        let on_server = self.places.iter().any(|p| p.path.to_string_lossy().starts_with(r"\\"));
-        let wait = if on_server { RECHECK_SERVER } else { RECHECK };
-        // A folder that disappears ends its notifications without an error.
-        (incomplete && self.checked.elapsed() > wait)
-            || self.places.iter().any(|p| !self.missing.contains(p) && !p.path.exists())
+/// The guards of all jobs that start when files change.
+#[derive(Default)]
+struct Guards {
+    all: HashMap<String, Guard>,
+    /// Those that ended by themselves, which must not happen, with the time.
+    fallen: HashMap<String, Instant>,
+}
+
+impl Guards {
+    /// Make the guards fit the jobs as they are now.
+    fn follow(&mut self, eng: &Arc<Engine>) {
+        /// If it happens again and again, it must not take all the time of the computer.
+        const PAUSE: Duration = Duration::from_secs(60);
+        let jobs = eng.profile().jobs;
+        let job = |id: &str| jobs.iter().find(|j| j.id == id);
+        self.fallen.retain(|_, t| t.elapsed() < PAUSE);
+        self.all.retain(|id, g| {
+            if !g.is_alive() {
+                self.fallen.insert(id.clone(), Instant::now());
+                return false;
+            }
+            job(id).is_some_and(|j| g.fits(j))
+        });
+        for j in &jobs {
+            if !self.all.contains_key(&j.id) && !self.fallen.contains_key(&j.id) {
+                self.all.extend(Guard::new(eng, j).map(|g| (j.id.clone(), g)));
+            }
+        }
+    }
+
+    fn last_start(&self, job: &str) -> i64 {
+        self.all.get(job).map_or(0, Guard::last_start)
+    }
+
+    fn end(self) {
+        self.all.values().for_each(Guard::stop);
+        let until = Instant::now() + FAREWELL;
+        self.all.values().for_each(|g| g.wait(until));
     }
 }
 
@@ -118,7 +166,6 @@ struct Clock {
     last_tick: DateTime<Local>,
     /// Last start per job, for the periodic timer.
     last_run: HashMap<String, i64>,
-    watches: HashMap<String, Watch>,
     idle_done: HashSet<String>,
     drive_mask: u32,
     /// Path of each connected drive by serial number.
@@ -126,6 +173,8 @@ struct Clock {
     drives_checked: Instant,
     /// Jobs that are due but could not start yet, with the key of the reason.
     due: HashMap<String, &'static str>,
+    /// What the log says about why they could not.
+    held: HashMap<String, &'static str>,
 }
 
 impl Clock {
@@ -133,21 +182,20 @@ impl Clock {
         Self {
             last_tick: Local::now(),
             last_run: HashMap::new(),
-            watches: HashMap::new(),
             idle_done: HashSet::new(),
             drive_mask: drive_mask(),
             drives: by_serial(&local::drives()),
             drives_checked: Instant::now(),
             due: HashMap::new(),
+            held: HashMap::new(),
         }
     }
 
-    fn tick(&mut self, eng: &Arc<Engine>) {
+    fn tick(&mut self, eng: &Arc<Engine>, guards: &Guards) {
         let now = Local::now();
         let jobs = eng.profile().jobs;
         let arrived = self.arrived_drives(&jobs);
         let idle = idle_time();
-        self.watches.retain(|id, _| jobs.iter().any(|j| j.id == *id && j.automation.on_change_min.is_some()));
         self.due.retain(|id, _| jobs.iter().any(|j| j.id == *id && j.automation.any()));
 
         for job in jobs.iter().filter(|j| j.automation.any()) {
@@ -158,6 +206,7 @@ impl Clock {
                     // Do not start everything at once right after launch.
                     last.unwrap_or(now.timestamp())
                 });
+                let last = last.max(guards.last_start(&job.id));
                 if now.timestamp() - last >= (min.max(1) * 60) as i64 {
                     self.due.entry(job.id.clone()).or_insert("schedule.period");
                 }
@@ -165,11 +214,6 @@ impl Clock {
             if let Some(t) = &a.at_time {
                 if next_time(t, self.last_tick).is_some_and(|n| n <= now) {
                     self.due.entry(job.id.clone()).or_insert("schedule.time");
-                }
-            }
-            if let Some(min) = a.on_change_min {
-                if self.changed(eng, job, Duration::from_secs(min * 60)) {
-                    self.due.entry(job.id.clone()).or_insert("schedule.files_changed");
                 }
             }
             if let Some(min) = a.on_idle_min {
@@ -183,9 +227,16 @@ impl Clock {
                 self.due.entry(job.id.clone()).or_insert("schedule.drive");
             }
             if let Some(why) = self.due.get(&job.id) {
-                if launch(eng, job, why) {
-                    self.due.remove(&job.id);
-                    self.last_run.insert(job.id.clone(), now.timestamp());
+                match launch(eng, job, why) {
+                    Ok(()) => {
+                        self.due.remove(&job.id);
+                        self.held.remove(&job.id);
+                        self.last_run.insert(job.id.clone(), now.timestamp());
+                    }
+                    Err(Some(what)) if self.held.insert(job.id.clone(), what) != Some(what) => {
+                        eng.log.job(LogLevel::Brief, &job.name, Text::key(what));
+                    }
+                    Err(_) => {}
                 }
             }
         }
@@ -195,7 +246,7 @@ impl Clock {
     fn arrived_drives(&mut self, jobs: &[Job]) -> Vec<local::Drive> {
         let mask = drive_mask();
         // A card reader keeps its letter without a card, and so does a drive that is locked.
-        let look = self.drives_checked.elapsed() > RECHECK && jobs.iter().any(needs_drives);
+        let look = self.drives_checked.elapsed() > RECHECK && jobs.iter().any(|j| j.automation.on_device);
         if mask == self.drive_mask && !look {
             return vec![];
         }
@@ -207,123 +258,11 @@ impl Clock {
         self.drives = by_serial(&now);
         new
     }
-
-    /// Whether files changed and then nothing happened for `quiet`.
-    fn changed(&mut self, eng: &Engine, job: &Job, quiet: Duration) -> bool {
-        let places = places(job, &self.drives);
-        let old = self.watches.remove(&job.id);
-        let first = old.is_none();
-        let mut w = match old {
-            Some(w) if w.places == places && !w.needs_check() => w,
-            old => check(eng, job, places, old),
-        };
-        if first && w.watcher.is_none() && w.missing.is_empty() {
-            eng.log.job(LogLevel::Warning, &job.name, text!("schedule.cannot_watch"));
-        }
-        let mut due = w.changed.lock().is_some_and(|t| t.elapsed() >= quiet);
-        if due {
-            // A folder that does not exist yet will be created. One that was synchronized
-            // before is on a drive or share that is away, so wait for it instead of failing.
-            let away = w.missing.iter().find(|p| eng.db.knows_root(&job.id, &p.root).unwrap_or(true));
-            if let Some(p) = away {
-                due = false;
-                if !std::mem::replace(&mut w.told, true) {
-                    let place = job.roots.iter().find(|r| r.id == p.root).map(|r| r.location.display());
-                    let text = text!("schedule.waiting", place = place.unwrap_or_default());
-                    eng.log.job(LogLevel::Warning, &job.name, text);
-                }
-            }
-        }
-        if due {
-            // Changes made by the synchronization itself cause one more comparison, which
-            // finds nothing. Ignoring them could miss simultaneous edits by the user.
-            *w.changed.lock() = None;
-        }
-        self.watches.insert(job.id.clone(), w);
-        due
-    }
 }
 
 fn by_serial(drives: &[local::Drive]) -> HashMap<String, String> {
     let known = drives.iter().filter(|d| !d.serial.is_empty());
     known.map(|d| (d.serial.to_lowercase(), d.path.clone())).collect()
-}
-
-/// Look which folders exist, and watch those that are to be watched.
-fn check(eng: &Engine, job: &Job, places: Vec<Place>, old: Option<Watch>) -> Watch {
-    let missing: Vec<Place> = places.iter().filter(|p| !p.path.exists()).cloned().collect();
-    let (again, waiting, told) = match old {
-        Some(mut w) if w.watcher.is_some() && w.places == places && w.missing == missing => {
-            w.checked = Instant::now();
-            return w;
-        }
-        Some(w) => (true, *w.changed.lock(), w.told && w.missing == missing),
-        None => (false, None, false),
-    };
-    let changed = Arc::new(Mutex::new(None));
-    let target = changed.clone();
-    let watcher = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
-        let relevant = match e {
-            // An overflow means many changes.
-            Err(_) => true,
-            Ok(e) if matches!(e.kind, notify::EventKind::Access(_)) => false,
-            Ok(e) => e.paths.is_empty() || e.paths.iter().any(|p| !is_own_file(p)),
-        };
-        if relevant {
-            *target.lock() = Some(Instant::now());
-        }
-    })
-    .ok()
-    .and_then(|mut w| {
-        let present: Vec<_> = places.iter().filter(|p| p.watched && !missing.contains(p)).collect();
-        present.iter().try_for_each(|p| w.watch(&p.path, RecursiveMode::Recursive)).ok()?;
-        (!present.is_empty()).then_some(w)
-    });
-    if watcher.is_some() {
-        let present = places.iter().filter(|p| p.watched && !missing.contains(p));
-        let list: Vec<_> = present.map(|p| p.path.to_string_lossy()).collect();
-        eng.log.job(LogLevel::Brief, &job.name, text!("schedule.watching", places = list.join(", ")));
-    }
-    // Nobody saw what happened until a folder came back, so compare once.
-    let pending = waiting.or((again && watcher.is_some()).then(Instant::now));
-    if pending.is_some() {
-        *changed.lock() = pending;
-    }
-    Watch { places, missing, watcher, checked: Instant::now(), changed, told }
-}
-
-fn is_own_file(p: &std::path::Path) -> bool {
-    p.to_string_lossy().ends_with(TEMP_SUFFIX)
-        || p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(SERVICE_DIR))
-}
-
-/// Where the folders of a job are now. Paths that contain the time cannot be watched.
-fn places(job: &Job, drives: &HashMap<String, String>) -> Vec<Place> {
-    let find = |r: &Root| match &r.location {
-        Location::Folder { path, .. } if !vars::is_time_dependent(path) => {
-            vars::expand_path(path, Local::now()).ok().map(PathBuf::from)
-        }
-        Location::Removable { path, serial, .. } if !vars::is_time_dependent(path) => {
-            let inside = vars::expand_path(path, Local::now()).ok()?;
-            // Without its drive this is a path that cannot exist.
-            let drive = drives.get(&serial.to_lowercase()).map_or(r"?:\", String::as_str);
-            Some(PathBuf::from(format!("{drive}{}", inside.trim_start_matches(['\\', '/']))))
-        }
-        _ => None,
-    };
-    job.roots
-        .iter()
-        .enumerate()
-        .filter_map(|(i, r)| {
-            Some(Place { root: r.id.clone(), path: find(r)?, watched: job.source.is_none_or(|s| s == i) })
-        })
-        .collect()
-}
-
-/// Whether it matters to the job which drives are connected.
-fn needs_drives(job: &Job) -> bool {
-    let removable = |r: &Root| matches!(r.location, Location::Removable { .. });
-    job.automation.on_device || (job.automation.on_change_min.is_some() && job.roots.iter().any(removable))
 }
 
 fn uses_drive(job: &Job, d: &local::Drive) -> bool {
@@ -383,6 +322,7 @@ fn idle_time() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Root;
 
     fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap()
@@ -423,50 +363,5 @@ mod tests {
         let arrived = c.arrived_drives(&jobs);
         assert!(arrived.iter().any(|d| d.serial == drive.serial && uses_drive(&jobs[0], d)));
         assert_eq!(c.drives.get(&drive.serial.to_lowercase()), Some(&drive.path));
-    }
-
-    #[test]
-    fn waiting_for_a_folder_is_reported_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data = crate::config::DataDir::locate(Some(tmp.path().join("data"))).unwrap();
-        std::fs::write(data.settings(), r#"{"settings":{"language":"en"}}"#).unwrap();
-        let eng = Engine::open(data, true, Box::new(|_| {})).unwrap();
-        let mut job = Job { name: "J".into(), roots: vec![], ..Default::default() };
-        job.automation.on_change_min = Some(0);
-        for n in ["a", "b"] {
-            let path = tmp.path().join(n);
-            std::fs::create_dir(&path).unwrap();
-            let path = path.to_string_lossy().into_owned();
-            let location = Location::Folder { path, login: String::new(), password: String::new() };
-            job.roots.push(Root { location, ..Default::default() });
-        }
-        std::fs::write(tmp.path().join("a/f"), "x").unwrap();
-        eng.save_job(job.clone()).unwrap();
-        assert!(eng.start(&job.id, Goal::Synchronize, false).unwrap().join().unwrap());
-
-        let mut c = Clock::new();
-        assert!(!c.changed(&eng, &job, Duration::ZERO));
-        for n in ["a", "b"] {
-            std::fs::rename(tmp.path().join(n), tmp.path().join(format!("{n} away"))).unwrap();
-        }
-        *c.watches[&job.id].changed.lock() = Some(Instant::now());
-        for _ in 0..3 {
-            c.watches.get_mut(&job.id).unwrap().checked -= RECHECK * 2;
-            assert!(!c.changed(&eng, &job, Duration::ZERO));
-        }
-        let told = eng.log.since(0).iter().filter(|l| l.text.contains("waits until")).count();
-        assert_eq!(told, 1);
-        for n in ["a", "b"] {
-            std::fs::rename(tmp.path().join(format!("{n} away")), tmp.path().join(n)).unwrap();
-        }
-        c.watches.get_mut(&job.id).unwrap().checked -= RECHECK * 2;
-        assert!(c.changed(&eng, &job, Duration::ZERO), "both are back");
-    }
-
-    #[test]
-    fn own_files_do_not_count_as_changes() {
-        assert!(is_own_file(std::path::Path::new("/x/_ONESYNC/lock.json")));
-        assert!(is_own_file(std::path::Path::new("/x/abc.onesync-tmp")));
-        assert!(!is_own_file(std::path::Path::new("/x/a.txt")));
     }
 }

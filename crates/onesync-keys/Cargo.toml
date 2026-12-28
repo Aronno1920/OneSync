@@ -1,0 +1,13 @@
+[package]
+name = "onesync-keys"
+description = "Makes activation keys for OneSync Pro. For the developer only, never delivered"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+onesync-core = { path = "../onesync-core" }
+aws-lc-rs = "1"
+base64 = "0.23.1"

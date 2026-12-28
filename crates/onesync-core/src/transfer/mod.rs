@@ -279,7 +279,7 @@ impl<'a> Mover<'a> {
         let earlier = trace.and_then(|t| t.checkpoints.find(t.root, t.key));
         let mut unfinished = None;
         if let Some(p) = earlier.filter(|p| (&p.source, p.size) == (&partial.source, partial.size)) {
-            match begin(&p, Some(&p.token)) {
+            match self.still_has(&p).and_then(|_| begin(&p, Some(&p.token))) {
                 Ok(u) => (partial, unfinished) = (p, u),
                 Err(e) if retry::is_passing(&e) || matches!(e, Error::Cancelled) => return Err(e),
                 // Whatever happened to it, starting again always works.
@@ -341,6 +341,21 @@ impl<'a> Mover<'a> {
             self.reopen(&mut s, o)?;
         }
         Ok(Some(s))
+    }
+
+    /// Fails if the parts that a checkpoint lists cannot all be there. Without this, somebody
+    /// who deletes unfinished files would leave holes in the finished ones.
+    fn still_has(&self, p: &Partial) -> Result<()> {
+        if self.dst.caps().atomic_write {
+            // The storage counts the parts itself before it puts them together.
+            return Ok(());
+        }
+        let last = p.hashes.iter().rposition(Option::is_some).map(|n| p.layout().range(n));
+        let end = last.map_or(0, |(at, len)| at + len as u64);
+        match self.dst.stat(&p.temp)? {
+            Some(e) if e.kind == Kind::File && e.size >= end => Ok(()),
+            _ => Err(Error::Stale(p.temp.clone())),
+        }
     }
 
     /// The version that is there now and the size of its parts, if their checksums are known

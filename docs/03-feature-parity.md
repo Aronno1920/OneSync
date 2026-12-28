@@ -21,7 +21,7 @@ The features are those found in [01-allway-sync-analysis.md](01-allway-sync-anal
 |---|---|---|---|
 | Essential | 31 | 1 | 0 |
 | Advanced | 18 | 2 | 3 |
-| Optional | 9 | 1 | 4 |
+| Optional | 11 | 1 | 3 |
 | Future | 0 | 0 | 4 |
 
 The largest gap is cloud storage with a login of the provider, such as Google Drive, OneDrive and Dropbox. SFTP, WebDAV and S3 work since version 1.2.
@@ -31,7 +31,7 @@ The largest gap is cloud storage with a login of the provider, such as Google Dr
 | Feature | Class | Status | Note |
 |---|---|---|---|
 | Job list with status, groups | Essential | Tested | |
-| Window starts maximized; size and position when restored are remembered | Essential | Tested | |
+| Window always opens maximized; size and position when restored are remembered | Essential | Tested | |
 | Layout for every window size | Essential | Tested | From 860 × 560 to 3840 × 2097 pixels |
 | Small animated splash screen while the program starts | Optional | Tested | Requirement of the owner |
 | Version and developer in *About OneSync*, in the properties of the files and in the list of programs in Windows | Optional | Tested | |
@@ -46,7 +46,7 @@ The largest gap is cloud storage with a login of the provider, such as Google Dr
 | Settings in frames with a title in the border, the same on every page | Essential | Tested | Based on Allway Sync, see section 7 of the [architecture document](02-architecture-and-roadmap.md) |
 | Explanation for every setting, tooltips for menus and buttons | Essential | Tested | |
 | Add, rename, duplicate and delete jobs; more than two folders | Essential | Tested | |
-| Event log in the window and as a file | Essential | Tested | |
+| Event log in the window and in an SQLite database | Essential | Tested | The database keeps every message. Allway Sync writes a text file with a maximum size |
 | Notification area: close to it, messages | Essential | Tested | |
 | Menu of the notification area icon | Optional | Built | The menu itself was never clicked in a test |
 | Hot keys | Optional | Tested | Same as Allway Sync, except **Esc** for Stop, because Ctrl+C copies text |
@@ -54,9 +54,10 @@ The largest gap is cloud storage with a login of the provider, such as Google Dr
 | Entry in the Explorer context menu | Optional | Tested | |
 | Usage statistics | Optional | Tested | |
 | Light and dark appearance | Optional | Tested | Replaces skins, logo and toolbar settings |
-| Several languages, chosen in the options without a restart | Essential | Tested | English, German, Spanish and Bengali; Allway Sync has 44. The translations were not reviewed by native speakers |
-| Languages written from right to left | Optional | No | The layout would have to be mirrored |
-| Check for updates, licence activation | Optional | No | Nothing to update from; no paid edition |
+| Several languages, chosen in the options without a restart | Essential | Tested | 45: the 44 of Allway Sync, and Bengali. The translations were not reviewed by native speakers. The installer speaks English, German and Spanish |
+| Languages written from right to left | Optional | Tested | Arabic and Hebrew, with a mirrored window |
+| Free edition and Pro activation without a connection | Optional | Tested | The free edition works for 10 days. That of Allway Sync is limited by the monthly volume |
+| Check for updates | Optional | No | Nothing to update from |
 
 ## Synchronizing
 

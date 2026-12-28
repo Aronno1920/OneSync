@@ -237,9 +237,9 @@ impl Storage for LocalStorage {
         meta: &Entry,
         _layout: Layout,
         unbuffered: bool,
-        _token: Option<&str>,
+        token: Option<&str>,
     ) -> Result<Option<Box<dyn Unfinished>>> {
-        transfer::local::unfinished(&self.full(rel)?, meta, unbuffered).map(Some)
+        transfer::local::unfinished(&self.full(rel)?, meta, unbuffered, token.is_some()).map(Some)
     }
 
     fn local_path(&self, rel: &str) -> Option<PathBuf> {

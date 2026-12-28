@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OneSync user guide</title>
 <style>
-:root { color-scheme: light dark; --text: #1b2327; --dim: #5d6a71; --line: #d5dadd; --accent: #0f6b7c; --soft: #eef4f5; --bg: #fff; }
-@media (prefers-color-scheme: dark) { :root { --text: #e6eaec; --dim: #9eabb1; --line: #3c4549; --accent: #55b9cb; --soft: #263034; --bg: #1b1f21; } }
+:root { color-scheme: light dark; --text: #16252a; --dim: #55666a; --line: #d9e1e2; --accent: #0b6b6d; --soft: #edf3f3; --bg: #fff; }
+@media (prefers-color-scheme: dark) { :root { --text: #e5eded; --dim: #9db0b3; --line: #2d3a3c; --accent: #46b8b3; --soft: #202b2d; --bg: #101718; } }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 "Segoe UI", system-ui, sans-serif; }
 main { max-width: 760px; margin: 0 auto; padding: 32px 24px 64px; }
 h1 { font-size: 28px; margin: 0 0 4px; }
@@ -44,6 +44,7 @@ footer { margin-top: 48px; padding-top: 12px; border-top: 1px solid var(--line);
 <li><a href="#cli">Command line</a></li>
 <li><a href="#options">Options and language</a></li>
 <li><a href="#settings">Settings and backup</a></li>
+<li><a href="#pro">Free edition and OneSync Pro</a></li>
 <li><a href="#keys">Keyboard</a></li>
 <li><a href="#limits">Limits</a></li>
 </ul></nav>
@@ -58,7 +59,7 @@ footer { margin-top: 48px; padding-top: 12px; border-top: 1px solid var(--line);
 <p>You can also choose <b>Synchronize</b> right away. OneSync then analyzes first and only stops if it has a question.</p>
 <div class="note">Try a new job on copies of your folders first, until you know how it behaves.</div>
 <h3>The window</h3>
-<p>While OneSync is loading, a small picture with moving arrows is shown. After about two seconds, the window follows and fills the screen. To make it smaller, use the button beside <b>Close</b> or drag the title bar. It then stays that size until you end OneSync. The size and position are remembered: in the next session, the same button brings them back.</p>
+<p>While OneSync is loading, a small picture with moving arrows is shown. After about two seconds, the window follows and fills the screen. To make it smaller, use the button beside <b>Close</b> or drag the title bar. When you open OneSync again, the window fills the screen again. The size and position are remembered, and the same button brings them back.</p>
 
 <h2 id="results">Reading the results</h2>
 <p>Each row is a file or folder. The middle column shows what will happen. Click it to choose something else.</p>
@@ -70,7 +71,7 @@ footer { margin-top: 48px; padding-top: 12px; border-top: 1px solid var(--line);
 <tr><td>&ndash;</td><td>Nothing is done.</td></tr>
 <tr><td>?</td><td>A conflict. See the next section.</td></tr>
 </table></div>
-<p>To change several rows at once, select them with <kbd>Ctrl</kbd> or <kbd>Shift</kbd> and use the buttons above the list. The tabs show only new, changed, deleted, conflicting or excluded items. The search box accepts part of a name or a pattern such as <code>*.txt</code>.</p>
+<p>To change several rows at once, select them with <kbd>Ctrl</kbd> or <kbd>Shift</kbd> and use the buttons above the list. The tabs show only new, changed, deleted, conflicting or excluded items, and the last one shows all. The search box accepts part of a name or a pattern such as <code>*.txt</code>.</p>
 <p>A copy never turns into a deletion: if you choose to copy from a folder that does not have the file, the row stays as it is. To delete, choose <b>Delete everywhere</b>.</p>
 
 <h2 id="questions">When OneSync asks a question</h2>
@@ -186,12 +187,12 @@ onesync-cli --help</code></pre>
 <p>Exit codes: 0 success, 1 at least one job had problems, 2 wrong options or settings.</p>
 
 <h2 id="options">Options and language</h2>
-<p><b>Options</b> (<kbd>Ctrl+O</kbd>) has two parts. The pages under <b>Application</b> apply to the whole program. The pages under <b>Job</b> apply to the job that is selected above them. Settings that belong together are in one frame, and each has a short explanation below its name. If a setting is grey, switch on the checkbox above it first.</p>
+<p><b>Options</b> (<kbd>Ctrl+O</kbd>) has two parts. The pages under <b>Application</b> apply to the whole program. The pages under <b>Job</b> apply to the job that is selected above them. Settings that belong together are in one frame, and each has a short explanation below its name. If a setting is grey, switch on the checkbox above it first. To see what is behind the window, drag it by its title.</p>
 <div class="scroll"><table>
 <tr><th>Page</th><th>What you find there</th></tr>
 <tr><td>General</td><td>Language, start with Windows, closing the window, notifications</td></tr>
 <tr><td>User interface</td><td>Light or dark colors, how paths are shown</td></tr>
-<tr><td>Event log</td><td>Where messages go, and how detailed they are</td></tr>
+<tr><td>Event log</td><td>How many messages the window shows, and how detailed they are</td></tr>
 <tr><td>Transfers</td><td>Speed limit, how files are copied</td></tr>
 <tr><td>General actions</td><td>Commands before and after every job</td></tr>
 <tr><td>Jobs and groups</td><td>Order of the jobs, groups to start together</td></tr>
@@ -203,12 +204,24 @@ onesync-cli --help</code></pre>
 <tr><td>Custom actions</td><td>Commands before and after this job</td></tr>
 </table></div>
 <h3>Changing the language</h3>
-<p>Choose the language under <b>Options &gt; General</b> and then <b>Apply</b>. Everything changes at once. <b>Same as Windows</b> follows the language of Windows. OneSync speaks English, German, Spanish and Bengali. Messages that come from Windows itself stay in the language of Windows, and this guide is in English.</p>
+<p>OneSync starts in English. Choose another language under <b>Options &gt; General</b> and then <b>Apply</b>. Everything changes at once, and OneSync keeps this language from then on. <b>Same as Windows</b> follows the language of Windows. OneSync speaks 45 languages. The list shows each of them by its own name. Messages that come from Windows itself stay in the language of Windows, and this guide is in English.</p>
 
 <h2 id="settings">Settings and backup</h2>
 <p>Settings are in <code>%APPDATA%\OneSync</code>. To carry OneSync on a USB drive, create a folder named <code>OneSyncData</code> next to the program, and it is used instead. Only the size and position of the window and temporary files stay on the computer, in folders named <code>app.onesync.desktop</code>.</p>
+<p>The event log keeps every message in the SQLite database <code>onesync-log.db</code> in the same folder. <b>View &gt; Open event log</b> shows all of them as text. The database has no size limit. To start a new one, exit OneSync and delete the file.</p>
 <p><b>File &gt; Export</b> saves a job or all settings to a file. Passwords are not included. Stored passwords are encrypted for your Windows account and cannot be used by others.</p>
-<p>Uninstalling keeps your settings, old versions and scheduled tasks. The option <b>Delete the application data</b> removes only the size and position of the window and temporary files. To remove everything, remove the tasks first, then uninstall with this option, then delete <code>%APPDATA%\OneSync</code>.</p>
+<p>Uninstalling keeps your settings, old versions and scheduled tasks. The option <b>Delete the application data</b> removes only the size and position of the window and temporary files. To remove everything, remove the tasks first, then uninstall with this option, then delete <code>%APPDATA%\OneSync</code>. A small entry in the registry remains, which says when the free edition was first started.</p>
+
+<h2 id="pro">Free edition and OneSync Pro</h2>
+<p>Without an activation key, OneSync works for <b>10 days</b> from its first start on a computer. The end of the menu bar shows how many are left. After that, OneSync no longer runs jobs, neither by hand nor automatically. Your files, jobs and settings stay as they are, and as soon as you activate OneSync Pro, everything goes on.</p>
+<h3>Activating OneSync Pro</h3>
+<p>You need no internet connection for this.</p>
+<ol>
+<li>Open <b>Help &gt; Pro activation</b>. The window shows the <b>Computer Hardware ID</b>.</li>
+<li>Send this ID to bdSpark. You get an activation key that is made for this computer.</li>
+<li>Copy the whole key into the box, and choose <b>Check activation</b>.</li>
+</ol>
+<p><b>Help &gt; About OneSync</b> then shows <b>OneSync Pro</b>. The key does not work on other computers, because each of them has an ID of its own. Keep it: if you delete the settings, or if another user of this computer wants to activate OneSync, it is needed again. If you type the key, uppercase and lowercase, spaces and dashes do not matter.</p>
 
 <h2 id="keys">Keyboard</h2>
 <div class="scroll"><table>

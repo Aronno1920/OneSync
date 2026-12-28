@@ -139,6 +139,45 @@ impl Db {
         Ok(q.exists(params![job, root])?)
     }
 
+    /// Whether the records describe this place.
+    pub fn is_bound(&self, job: &str, root: &str, identity: &str) -> Result<bool> {
+        let place = [(root.to_string(), identity.to_string())];
+        Ok(Self::valid_roots(&self.conn.lock(), job, &place)? == [true])
+    }
+
+    /// What an item looked like in a folder after its last synchronization.
+    pub fn seen(&self, job: &str, root: &str, identity: &str, key: &str) -> Result<Option<Entry>> {
+        let conn = self.conn.lock();
+        let mut q = conn.prepare_cached(
+            "SELECT s.rel,s.folder,s.size,s.mtime,s.tag FROM state s
+             JOIN roots r ON r.job=s.job AND r.root=s.root
+             WHERE s.job=?1 AND s.key=?2 AND s.root=?3 AND r.identity=?4",
+        )?;
+        let found = q.query_row(params![job, key, root, identity], |r| {
+            Ok(Entry {
+                name: crate::storage::file_name(&r.get::<_, String>(0)?).to_string(),
+                kind: if r.get(1)? { Kind::Folder } else { Kind::File },
+                size: r.get::<_, i64>(2)? as u64,
+                mtime: r.get(3)?,
+                attrs: 0,
+                tag: r.get(4)?,
+            })
+        });
+        Ok(found.optional()?)
+    }
+
+    /// How many items were inside a folder after the last synchronization, at any depth.
+    pub fn seen_inside(&self, job: &str, root: &str, identity: &str, key: &str) -> Result<u64> {
+        let conn = self.conn.lock();
+        // `0` is the character after `/`.
+        let mut q = conn.prepare_cached(
+            "SELECT COUNT(*) FROM state s JOIN roots r ON r.job=s.job AND r.root=s.root
+             WHERE s.job=?1 AND s.key>?2 AND s.key<?3 AND s.root=?4 AND r.identity=?5",
+        )?;
+        let n: i64 = q.query_row(params![job, format!("{key}/"), format!("{key}0"), root, identity], |r| r.get(0))?;
+        Ok(n as u64)
+    }
+
     /// Called when synchronization starts: from now on the records describe these places.
     pub fn bind_roots(&self, job: &str, roots: &[(String, String)]) -> Result<()> {
         let mut conn = self.conn.lock();
@@ -502,6 +541,13 @@ mod tests {
         let got = db.load("j", &ids("A")).unwrap();
         let r = got["d/x"][0].as_ref().unwrap();
         assert_eq!((r.rel.as_str(), &r.entry.tag, r.entry.mtime), ("D/x", &e.tag, -7));
+
+        // One by one.
+        assert_eq!(db.seen("j", "r1", "A", "d/x").unwrap(), Some(e.clone()));
+        assert_eq!(db.seen("j", "r1", "A", "d").unwrap(), None);
+        assert_eq!(db.seen("j", "r1", "A2", "d/x").unwrap(), None);
+        assert_eq!((db.seen_inside("j", "r1", "A", "d").unwrap(), db.seen_inside("j", "r1", "A", "d/x").unwrap()), (1, 0));
+        assert!(db.is_bound("j", "r1", "A").unwrap() && !db.is_bound("j", "r1", "A2").unwrap());
 
         // The first folder now points elsewhere: only its records disappear.
         let got = db.load("j", &ids("A2")).unwrap();

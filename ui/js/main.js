@@ -4,9 +4,10 @@ import {
   $, ago, button, bytes, call, closeMenu, confirm, dateTime, dialog, duration, files, h, icon, invoke, isLocal, listen,
   menu, minutes, place, prompt, shortPlace, toast,
 } from './util.js';
-import { loadLanguage, num, t } from './i18n.js';
+import { list, loadLanguage, ltr, num, t } from './i18n.js';
 import { createTable } from './table.js';
 import { configureFolder, showOptions } from './options.js';
+import { showActivation } from './activation.js';
 
 const S = {
   info: null,
@@ -111,6 +112,7 @@ async function cloneJob() {
 
 const run = async (sync, id = S.current) => {
   if (!id) return;
+  if (freeOver()) { activation(); return; }
   await saving.catch(() => {});
   if (sync && status(id).state === 'analyzed' && status(id).open_messages) {
     await tick(true);
@@ -132,6 +134,7 @@ function askForAnswer() {
   toast(t('message.answer_first'));
 }
 const runMany = async (sync, ids) => {
+  if (freeOver()) { activation(); return; }
   const problems = await call('start_many', { jobs: ids, sync });
   if (problems?.length) toast(problems.join('\n'), 'error');
   tick(true);
@@ -234,7 +237,7 @@ function automationText(a) {
   if (a.on_start) when.push(t('runs.on_start'));
   if (a.on_exit) when.push(t('runs.on_exit'));
   if (a.at_time) when.push(t('runs.at_time', { time: `${String(a.at_time.hour).padStart(2, '0')}:${String(a.at_time.minute).padStart(2, '0')}` }));
-  return when.length ? t('runs.automatic', { when: when.join(', ') }) : t('runs.manual');
+  return when.length ? t('runs.automatic', { when: list(when) }) : t('runs.manual');
 }
 
 $('jobs').addEventListener('keydown', (e) => {
@@ -246,15 +249,28 @@ $('jobs').addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------- job header and folders
 
+/** Two folders and the arrows of the program icon. */
+function welcomePicture() {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 264 112');
+  s.setAttribute('class', 'picture');
+  s.setAttribute('aria-hidden', 'true');
+  const folder = (x) => `<g transform="translate(${x} 18)"><path d="M0 12a8 8 0 0 1 8-8h20a8 8 0 0 1 6 3l5 7h33a8 8 0 0 1 8 8v44a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z" fill="var(--accent-hover)"/><rect x="8" y="20" width="64" height="40" rx="4" fill="#fff"/><path d="M16 30h34M16 38h44M16 46h26" stroke="var(--line-control)" stroke-width="3" stroke-linecap="round"/><path d="M0 36a7 7 0 0 1 7-7h66a7 7 0 0 1 7 7v30a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z" fill="var(--accent)"/></g>`;
+  s.innerHTML = `${folder(4)}${folder(180)}<path d="M102 46h36V36l22 16-22 16V58h-36z" fill="var(--text)" transform="translate(1 -10)"/><path d="M162 72h-36V62l-22 16 22 16V84h36z" fill="var(--amber)" transform="translate(-1 -4)"/>`;
+  return s;
+}
+
 function renderHead() {
   const j = job();
   document.body.classList.toggle('no-job', !j);
   if (!j) {
     $('job-head').replaceChildren(h('div', { class: 'welcome' },
-      icon('sync', 'huge'),
+      welcomePicture(),
       h('h1', {}, t('welcome.title')),
       h('p', {}, t('welcome.text')),
-      button(t('welcome.create'), () => newJob(), { icon: 'plus', cls: 'primary' })));
+      button(t('welcome.create'), () => newJob(), { icon: 'plus', cls: 'primary' }),
+      h('div', { class: 'steps-row' }, [['analyze', 'action.analyze'], ['sync', 'action.synchronize']].map(([i, key]) => h('div', { class: 'step' }, icon(i),
+        h('div', {}, h('b', {}, t(key)), h('small', {}, t(`${key}.about`))))))));
     return;
   }
   const filters = j.include.length + j.exclude.length;
@@ -294,6 +310,7 @@ const PLACES = {
   sftp: { host: '', port: 22, path: '', login: '', password: '', key_file: '', host_key: '' },
   webdav: { url: '', login: '', password: '' },
   s3: { endpoint: '', region: '', bucket: '', prefix: '', access_key: '', secret_key: '', path_style: false },
+  onesync: { host: '', port: 4820, folder: '', code: '' },
 };
 
 async function setType(n, type) {
@@ -369,7 +386,9 @@ function renderFolders(force) {
     const type = h('select', { 'aria-label': t('folder.type', { folder: String(n + 1) }), title: `${t(`folder.type.${l.type}`)}\n${t('folder.type.about')}`, disabled: busy, onchange: () => setType(n, type.value), value: l.type },
       Object.keys(PLACES).map((v) => h('option', { value: v }, t(`folder.type.${v}`))));
     const o = S.overview;
-    const volume = (cls, key, size) => size > 0 && h('span', { class: `${cls} ellipsis`, title: t(key, { size: bytes(size) }) }, t(key, { size: bytes(size) }));
+    // The words where there is room for them, otherwise only the size.
+    const volume = (cls, key, size) => size > 0 && h('span', { class: cls, title: t(key, { size: bytes(size) }) }, icon(cls === 'in' ? 'down' : 'trash', 'tiny'),
+      h('span', { class: 'long ellipsis' }, t(key, { size: bytes(size) })), h('span', { class: 'short' }, bytes(size)));
     const flow = planned && o ? [volume('in', 'folder.incoming', o.incoming[n]), volume('out', 'folder.outgoing', o.outgoing[n])] : null;
     return h('div', { class: `card${j.source === n ? ' source' : ''}` },
       h('div', { class: 'card-top' }, h('b', { class: 'badge' }, n + 1), type,
@@ -383,7 +402,7 @@ function renderFolders(force) {
         typed && button('', () => call('reveal', { job: j.id, root: n, item: null }), { icon: 'open', title: t('folder.open'), disabled: !place(l) })));
   };
   const arrow = j.source === null ? 'both' : j.roots.length === 2 && j.source === 1 ? 'left' : 'right';
-  const off = [!j.propagate_deletions && t('direction.no_deletions'), !j.propagate_modifications && t('direction.no_changes')].filter(Boolean).join(', ');
+  const off = list([!j.propagate_deletions && t('direction.no_deletions'), !j.propagate_modifications && t('direction.no_changes')].filter(Boolean));
   const direction = h('button', { type: 'button', class: 'direction', disabled: busy, title: t('rules.source.about'), onclick: (e) => directionMenu(e.currentTarget) },
     icon(arrow, 'big'), h('span', {}, j.source === null ? t('direction.short.all_way') : j.roots.length === 2 ? t('direction.short.one_way') : t('direction.short.one_way_from', { folder: String(j.source + 1) })), h('small', {}, off));
   const cards = j.roots.map(card);
@@ -439,7 +458,7 @@ function renderMessages() {
   const notes = all.filter((m) => !m.choices.length || m.answer);
   const line = (m) => {
     const again = { v: false };
-    const waiting = m.choices.length && !m.answer;
+    const waiting = m.choices.length > 0 && !m.answer;
     const reply = async (choice, e) => {
       // One answer is enough; the message changes with the next update.
       e.currentTarget.closest('.message').querySelectorAll('button,input').forEach((b) => { b.disabled = true; });
@@ -458,7 +477,7 @@ function renderMessages() {
   $('messages').replaceChildren(...open.map(line), ...notes.slice(-50).map(line));
 }
 
-const TABS = ['all', 'new', 'changed', 'deleted', 'questionable', 'overridden', 'failed', 'unchanged', 'excluded'];
+const TABS = ['new', 'changed', 'deleted', 'questionable', 'overridden', 'failed', 'unchanged', 'excluded', 'all'];
 let find;
 let tabsShown = '';
 function renderTabs(force) {
@@ -503,13 +522,13 @@ function renderFooter() {
       h('span', {}, t('progress.items', { done: s.files_done, n: s.files_total })),
       h('span', {}, t('progress.volume', { done: bytes(s.bytes_done), total: bytes(s.bytes_total) })));
     if (s.paused) parts.push(h('span', { class: 'bad' }, t('state.paused')));
-    else if (s.rate) parts.push(h('span', {}, `${bytes(s.rate)}/s`), h('span', {}, t('progress.left', { time: duration(s.seconds_left) })));
+    else if (s.rate) parts.push(h('span', {}, ltr(`${bytes(s.rate)}/s`)), h('span', {}, t('progress.left', { time: duration(s.seconds_left) })));
     if (s.failed) parts.push(h('span', { class: 'bad' }, t('progress.failed', { n: s.failed })));
   }
   const fill = h('div', { class: `fill${share === null ? ' busy' : ''}` });
   if (share !== null) fill.style.width = `${Math.min(100, share * 100)}%`;
-  f.replaceChildren(h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': share === null ? undefined : Math.floor(share * 100) }, fill),
-    h('div', { class: 'facts' }, parts, h('span', { class: 'grow ellipsis dim', title: s.activity }, s.activity)));
+  f.replaceChildren(h('div', { class: 'facts' }, parts, h('span', { class: 'grow ellipsis dim', title: s.activity }, s.activity)),
+    h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': share === null ? undefined : Math.floor(share * 100) }, fill));
 }
 
 // ---------------------------------------------------------------- log
@@ -522,11 +541,11 @@ function buildLog() {
   logLines.replaceChildren();
   $('log').replaceChildren(h('div', { class: 'log-head' }, h('span', {}, t('window.log')), h('span', { class: 'grow' }),
     button(t('log.open'), () => call('open_log'), { cls: 'flat', title: t('log.open.about') }),
-    button(t('log.clear'), async () => { await call('clear_log', { file: false }); logLines.replaceChildren(); }, { cls: 'flat', title: t('log.clear.about') }),
+    button(t('log.clear'), async () => { await call('clear_log'); logLines.replaceChildren(); }, { cls: 'flat', title: t('log.clear.about') }),
     button('', () => toggleLog(), { icon: 'chevron', cls: 'flat', title: t('log.hide') })), logLines);
 }
 
-/** How a line begins: [12/27/2026 11:42 PM], as in the log file (see log.rs). */
+/** How a line begins: [12/27/2026 11:42 PM], as on the console and in the text editor (see log.rs). */
 function logTime(ms) {
   const d = new Date(ms), two = (n) => String(n).padStart(2, '0');
   return `[${two(d.getMonth() + 1)}/${two(d.getDate())}/${d.getFullYear()} ${two(d.getHours() % 12 || 12)}:${two(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}]`;
@@ -567,7 +586,7 @@ async function history(id) {
       h('td', { class: 'nowrap' }, dateTime(r.started * 1000)), !id && h('td', {}, r.job_name),
       h('td', { class: 'nowrap' }, duration(r.finished - r.started)), h('td', {}, r.automatic ? t('history.by.automatic') : t('history.by.user')),
       h('td', { class: 'right' }, num(r.files_copied)), h('td', { class: 'right nowrap' }, bytes(r.bytes_copied)),
-      h('td', { class: r.success ? 'good' : 'bad' }, r.summary)))))
+      h('td', { class: r.success ? 'good' : 'bad' }, h('span', { class: 'result' }, icon(r.success ? 'check' : 'error'), r.summary))))))
     : h('p', { class: 'hint' }, t('history.empty')), [[t('button.close'), true, 'primary']], { cls: 'wide' });
 }
 
@@ -583,11 +602,24 @@ async function statistics() {
 }
 
 const about = () => dialog(t('menu.about'), [
-  h('p', {}, h('b', {}, `OneSync ${S.info.version}`)),
+  h('div', { class: 'about-head' }, h('img', { src: 'icon.png', alt: '' }),
+    h('div', {}, h('b', {}, `OneSync ${S.info.pro ? 'Pro ' : ''}${S.info.version}`), !S.info.pro && h('span', { class: 'dim' }, editionText()))),
   h('p', {}, t('about.text')),
   h('p', {}, t('about.developer', { company: S.info.company })),
-  h('dl', { class: 'terms' }, h('dt', {}, t('about.settings')), h('dd', { class: 'selectable' }, S.info.data_dir), h('dt', {}, t('about.log')), h('dd', { class: 'selectable' }, S.info.log_file)),
+  h('dl', { class: 'terms' }, h('dt', {}, t('about.settings')), h('dd', { class: 'selectable' }, S.info.data_dir), h('dt', {}, t('window.log')), h('dd', { class: 'selectable' }, S.info.log_file)),
 ], [[t('button.close'), true, 'primary']], { cls: 'small' });
+
+/** The free edition has reached its end, so that no job starts any more. */
+const freeOver = () => !S.info.pro && S.info.days_left === 0;
+const editionText = () => (freeOver() ? t('edition.over') : t('edition.left', { n: S.info.days_left }));
+let asking = false;
+async function activation() {
+  if (asking) return;
+  asking = true;
+  try { if (await showActivation(S.info.company)) await loadProfile(); } finally { asking = false; }
+}
+/** Without being asked, but not on top of something that the user is doing. */
+const remind = () => { if (freeOver() && !document.querySelector('dialog[open]')) activation(); };
 
 const fileType = () => [{ name: t('export.file_type'), extensions: ['onesync'] }];
 async function exportTo(what, name) {
@@ -667,7 +699,8 @@ const MENUS = {
   ],
   'menu.help': () => [
     { label: t('menu.guide'), icon: 'question', key: 'F1', action: () => call('open_help') },
-    { label: t('menu.about'), icon: 'info', action: about },
+    '-', { label: t('menu.activation'), title: t('menu.activation.about'), icon: 'key', action: activation },
+    '-', { label: t('menu.about'), icon: 'info', action: about },
   ],
 };
 
@@ -686,7 +719,16 @@ function buildMenuBar() {
       onpointerenter: () => { if (openName && openName !== name) open(name, el); },
     }, t(name));
     return el;
-  }));
+  }), h('button', { type: 'button', id: 'edition', class: 'ellipsis', onclick: activation }));
+}
+
+/** At the end of the menu bar: how long the free edition still works. */
+function renderEdition() {
+  const el = $('edition');
+  el.hidden = S.info.pro;
+  el.classList.toggle('over', freeOver());
+  el.textContent = editionText();
+  el.title = `${editionText()}\n${t('menu.activation.about')}`;
 }
 
 // ---------------------------------------------------------------- language
@@ -716,6 +758,15 @@ function renderAll() {
   renderFooter();
 }
 
+/** The colors in tokens.css are either light or dark. "Like Windows" is one of them, and may change at any time. */
+const windowsDark = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const { theme } = S.profile.settings;
+  document.documentElement.dataset.theme = theme === 'system' ? (windowsDark.matches ? 'dark' : 'light') : theme;
+  colorWindow();
+}
+windowsDark.addEventListener('change', applyTheme);
+
 let windowColor = '';
 /** Give the window itself the color of the page. Otherwise it could flash white when it appears. */
 function colorWindow() {
@@ -743,9 +794,9 @@ async function loadProfile() {
     if (next) select(next.id);
     else if (S.current) { S.current = null; S.overview = null; table.reset(); }
   }
-  document.documentElement.dataset.theme = profile.settings.theme;
-  colorWindow();
+  applyTheme();
   $('log').hidden = !profile.settings.show_log;
+  renderEdition();
   renderSidebar();
   renderHead();
   renderFolders();
@@ -841,13 +892,17 @@ async function start() {
   else renderAll();
   await listen('engine', ({ payload }) => {
     if (payload.event === 'profile') loadProfile();
+    if (payload.event === 'free_over') loadProfile().then(remind);
     later();
   });
   await listen('request', openRequest);
   await listen('exit-requested', exit);
   // Relative times such as "5 minutes ago".
   setInterval(() => tick(true), 30000);
+  // The days of the free edition.
+  setInterval(loadProfile, 3600000);
   tick(true);
   openRequest();
+  remind();
 }
 start();

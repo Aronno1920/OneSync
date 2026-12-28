@@ -4,9 +4,12 @@
 
 use onesync_core::cli;
 use onesync_core::config::DataDir;
+use onesync_core::direct::{self, server};
+use onesync_core::edition::Edition;
 use onesync_core::engine::{Engine, Event};
 use onesync_core::i18n;
-use onesync_core::log::{stamp, Line};
+use onesync_core::log::{self, stamp, Line};
+use onesync_core::model::LogLevel;
 use onesync_core::schedule::Scheduler;
 use onesync_core::session::Goal;
 use onesync_core::{text, Error, Result};
@@ -15,11 +18,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Options that only this program has.
-const OWN: [(&str, &str); 5] = [
+const OWN: [(&str, &str); 9] = [
     ("--list", "cli.option.list"),
     ("--daemon", "cli.option.daemon"),
     ("--quiet", "cli.option.quiet"),
     ("--no-window", "cli.option.no_window"),
+    ("--serve", "cli.option.serve"),
+    ("--port", "cli.option.port"),
+    ("--read-only", "cli.option.read_only"),
+    ("--new-code", "cli.option.new_code"),
     ("--help, --version", "cli.option.help"),
 ];
 
@@ -53,6 +60,12 @@ fn run() -> Result<bool> {
         println!("OneSync {}", env!("CARGO_PKG_VERSION"));
         return Ok(true);
     }
+    if has("--serve") {
+        if has("--no-window") {
+            leave_console();
+        }
+        return serve(&o);
+    }
     let known = ["--list", "--daemon", "--quiet", "--no-window"];
     if let Some(x) = o.other.iter().find(|x| !known.contains(&x.as_str())) {
         return Err(Error::other(text!("cli.see_help", option = x.as_str())));
@@ -62,7 +75,7 @@ fn run() -> Result<bool> {
     }
     let eng = Engine::open(DataDir::locate(o.data_dir.clone())?, true, Box::new(|_: Event| {}))?;
     if let Some(d) = &o.log_dir {
-        eng.log.set_path(d.join("onesync.log"));
+        eng.log.set_path(d.join(log::FILE));
     }
     if has("--list") {
         let p = eng.profile();
@@ -83,6 +96,9 @@ fn run() -> Result<bool> {
         usage();
         return Ok(o.synchronize.is_some() || o.analyze.is_some());
     }
+    eng.respect_edition();
+    // In the log as well, because nobody sees what a scheduled task prints.
+    eng.edition().check().inspect_err(|e| eng.log.add(LogLevel::Error, e))?;
     let mut printer = Printer { eng: eng.clone(), last: 0, quiet: has("--quiet") || has("--no-window") };
     let mut runs = Vec::new();
     for (jobs, goal) in [(&analyze, Goal::Analyze), (&sync, Goal::Synchronize)] {
@@ -125,6 +141,46 @@ fn run() -> Result<bool> {
     Ok(ok)
 }
 
+/// Offer a folder to other computers until somebody ends the program.
+fn serve(o: &cli::Options) -> Result<bool> {
+    let (mut folder, mut port, mut read_only, mut new_code, mut quiet) = (None, direct::PORT, false, false, false);
+    let mut options = o.other.iter();
+    while let Some(option) = options.next() {
+        match option.as_str() {
+            "--serve" => folder = options.next().filter(|f| !f.starts_with("--")).cloned(),
+            "--port" => {
+                let number = options.next().and_then(|n| n.parse().ok());
+                port = number.ok_or_else(|| Error::other(text!("cli.needs_port")))?;
+            }
+            "--read-only" => read_only = true,
+            "--new-code" => new_code = true,
+            "--quiet" | "--no-window" => quiet = true,
+            x => return Err(Error::other(text!("cli.see_help", option = x))),
+        }
+    }
+    let folder = folder.ok_or_else(|| Error::other(text!("cli.needs_folder", option = "--serve")))?;
+    let folder = std::path::absolute(&folder).map_or(folder, |f| f.display().to_string());
+    let offer = server::Offer { folder: folder.clone(), address: server::everywhere(port), read_only, new_code };
+    let say = move |t| {
+        if !quiet {
+            println!("{}  {t}", stamp(chrono::Local::now()));
+        }
+    };
+    let data = DataDir::locate(o.data_dir.clone())?;
+    Edition::now(&data).check()?;
+    let server = server::Server::start(&data, offer, Arc::new(say))?;
+    let about = if read_only { text!("serve.read_only", folder = folder) } else { text!("serve.offered", folder = folder) };
+    println!("{about}\n");
+    println!("{}", text!("serve.computer", name = onesync_core::vars::computer_name()));
+    println!("{}", text!("serve.port", port = server.port().to_string()));
+    println!("{}\n", text!("serve.code", code = server.code()));
+    println!("{}\n", text!("serve.end"));
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+        Edition::now(&data).check()?;
+    }
+}
+
 /// Does nothing in a console that belongs to somebody else, such as a command prompt.
 fn leave_console() {
     #[cfg(windows)]
@@ -152,7 +208,7 @@ impl Printer {
             self.last = id;
             let t = chrono::DateTime::from_timestamp_millis(time).unwrap_or_default().with_timezone(&chrono::Local);
             let line = format!("{}{text}", stamp(t));
-            if level >= onesync_core::model::LogLevel::Error {
+            if level >= LogLevel::Error {
                 eprintln!("{line}");
             } else if !self.quiet {
                 println!("{line}");

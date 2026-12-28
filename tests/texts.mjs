@@ -57,7 +57,7 @@ const known = new Set([...used.keys(), ...[...matching.values()].flat()]);
 const options = read('ui/js/options.js');
 const groups = [...options.matchAll(/\b(?:group|table)\('([^']+)'/g)].map(([, k]) => k);
 for (const k of keys.filter((k) => /^(choice|versions|theme|log\.level|transfers\.way)\.\w+$/.test(k) || groups.includes(k))) if (known.has(k)) known.add(`${k}.about`);
-ok('no entry is left over', keys.filter((k) => k !== 'language.name' && !known.has(k)));
+ok('no entry is left over', keys.filter((k) => !['language.name', 'language.english'].includes(k) && !known.has(k)));
 
 // Every explanation belongs to something, and says something of its own.
 const plain = (k) => (typeof entries[k] === 'string' ? entries[k] : Object.values(entries[k]).join(' '));
