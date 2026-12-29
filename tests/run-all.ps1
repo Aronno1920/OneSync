@@ -50,7 +50,7 @@ Invoke-Part 'Engine' { cmd /c "cargo test --workspace --locked 2>&1" | Where-Obj
 Invoke-Part 'Texts' { node "$PSScriptRoot\texts.mjs" }
 Invoke-Part 'Console program' { & "$PSScriptRoot\console.ps1" }
 Invoke-Part 'Interruption' { Reset-Days; New-EmptyFolder "$work\kill"; node "$PSScriptRoot\interruption.mjs" "$bin\onesync-cli.exe" "$work\kill".Replace('\', '/') 25 }
-foreach ($w in '1-review', '2-questions', '3-options', '4-windows', '6-filters', '10-sizes', '11-servers', '12-activation') {
+foreach ($w in '1-review', '2-questions', '3-options', '4-windows', '6-filters', '10-sizes', '11-servers', '12-activation', '13-background') {
     Invoke-Part "Window: $w" { Reset-WindowFolders; $p = Start-TestApp '-m'; try { Invoke-WindowScript $w } finally { Stop-TestApp $p } }
 }
 Invoke-Part 'Languages' { & "$PSScriptRoot\languages.ps1" }

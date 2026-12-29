@@ -147,6 +147,17 @@ pub fn scan(
     Ok(out)
 }
 
+/// Windows updates the size and time that a listing shows for a file only once every program has
+/// closed it. These files are asked one by one.
+pub fn look_again<'a>(st: &dyn Storage, scan: &mut Scan, keys: impl Iterator<Item = &'a String>) {
+    for key in keys {
+        let Some(found) = scan.items.get_mut(key).filter(|f| f.entry.kind == Kind::File) else { continue };
+        if let Ok(Some(now)) = st.stat(&found.rel) {
+            found.entry = now;
+        }
+    }
+}
+
 fn unreadable(out: &mut Scan, dir: String, e: Error, fold: bool) {
     let k = key(&dir, fold);
     let found = out.items.remove(&k).unwrap_or_else(|| Found {

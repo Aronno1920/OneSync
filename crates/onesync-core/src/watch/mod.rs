@@ -870,7 +870,7 @@ impl Watch {
         if self.eng.is_paused() {
             return self.hold("schedule.hold.paused");
         }
-        if self.eng.session(&self.job.id).is_being_decided() {
+        if self.eng.is_reviewed(&self.job.id, true) {
             return self.hold("schedule.hold.decided");
         }
         // The analysis sees everything that has happened until now.

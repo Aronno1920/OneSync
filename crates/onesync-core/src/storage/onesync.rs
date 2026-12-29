@@ -455,6 +455,10 @@ impl Storage for OneSyncStorage {
         self.link.hash(ctl, rel, Some(Version::of(&now)), 0, now.size, false).map(Some)
     }
 
+    fn hash_stored(&self, rel: &str, version: &Entry, at: u64, len: u64, ctl: &Control) -> Result<Option<Hash>> {
+        self.link.hash(ctl, rel, Some(Version::of(version)), at, len, true).map(Some)
+    }
+
     fn free_space(&self) -> Option<u64> {
         match self.ask(Ask::Free) {
             Ok(Answer::Number(n)) => n,

@@ -94,6 +94,10 @@ pub struct Transfers {
     /// Continue interrupted transfers over a network or to removable drives.
     pub resume: bool,
     pub limit: SpeedLimit,
+    /// Jobs that use the same disk take turns, see `queue`.
+    pub queue: bool,
+    /// Read files that other programs have locked from a shadow copy, see `shadow`.
+    pub shadow: bool,
 }
 
 impl Default for Transfers {
@@ -107,6 +111,8 @@ impl Default for Transfers {
             cache: Cache::Automatic,
             resume: true,
             limit: SpeedLimit::default(),
+            queue: true,
+            shadow: true,
         }
     }
 }

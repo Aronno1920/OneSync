@@ -295,6 +295,12 @@ pub trait Storage: Send + Sync {
         Ok(None)
     }
 
+    /// Checksum of a part of a file, read from the disk and not from a cache, if the storage can
+    /// calculate it by itself.
+    fn hash_stored(&self, _rel: &str, _version: &Entry, _at: u64, _len: u64, _ctl: &Control) -> Result<Option<blake3::Hash>> {
+        Ok(None)
+    }
+
     /// Real path, when the root is reachable through the operating system.
     fn local_path(&self, _rel: &str) -> Option<PathBuf> {
         None
@@ -382,7 +388,12 @@ pub fn open(location: &Location, now: chrono::DateTime<chrono::Local>) -> Result
             if !login.is_empty() && path.starts_with(r"\\") {
                 local::connect_share(&path, login, password)?;
             }
-            Arc::new(local::LocalStorage::new(&path)?)
+            let wanted = local::LocalStorage::new(&path)?;
+            if let Some(share) = local::behind_letter(&path) {
+                // The records belong to the path in the settings, whichever way leads there.
+                return Ok((Arc::new(local::LocalStorage::new(&share)?), wanted.display().to_lowercase()));
+            }
+            Arc::new(wanted)
         }
         Location::Removable { path, serial, label } => {
             let drive = local::drives().into_iter().find(|d| d.serial.eq_ignore_ascii_case(serial));

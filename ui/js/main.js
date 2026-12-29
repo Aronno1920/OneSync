@@ -21,7 +21,7 @@ const S = {
 };
 const job = () => S.profile.jobs.find((j) => j.id === S.current);
 const status = (id = S.current) => S.status.get(id) || { state: 'idle' };
-const active = (id) => ['analyzing', 'waiting', 'synchronizing'].includes(status(id).state);
+const active = (id) => ['queued', 'analyzing', 'waiting', 'synchronizing', 'checking'].includes(status(id).state);
 const anyActive = () => S.profile.jobs.some((j) => active(j.id));
 
 const table = createTable({
@@ -35,6 +35,8 @@ const table = createTable({
     if (!job()) return [];
     const s = status();
     if (view.find) return [t('empty.not_found', { text: view.find })];
+    if (s.state === 'queued') return [icon('clock', 'big'), h('p', {}, s.activity)];
+    if (s.background) return [icon('clock', 'big'), h('p', {}, t('empty.background'))];
     if (s.state === 'analyzing') return [t('empty.comparing')];
     if (!S.overview || !S.overview.roots.length) {
       return job().roots.every((r) => place(r.location))
@@ -123,6 +125,14 @@ const run = async (sync, id = S.current) => {
   tick(true);
 };
 
+/** Read what counts as the same, and compare the contents. */
+const check = async () => {
+  if (freeOver()) { activation(); return; }
+  await saving.catch(() => {});
+  await call('check', { job: S.current });
+  tick(true);
+};
+
 /** Lead the user to the question that holds up the synchronization. */
 function askForAnswer() {
   const m = document.querySelector('.message.open');
@@ -150,6 +160,7 @@ const jobMenu = () => {
     { heading: t('menu.group.run') },
     { label: t('action.analyze'), title: t('action.analyze.about'), icon: 'analyze', key: 'Ctrl+A', disabled: !j || busy, action: () => run(false) },
     { label: t('action.synchronize'), title: t('action.synchronize.about'), icon: 'sync', key: 'Ctrl+S', disabled: !j || busy, action: () => run(true) },
+    { label: t('action.check'), title: t('action.check.about'), icon: 'check', disabled: !j || busy, action: check },
     busy ? { label: t('action.stop'), title: t('action.stop.about'), icon: 'stop', key: 'Esc', action: stop }
       : { label: t('action.clear'), title: t('action.clear.about'), icon: 'clear', disabled: !j || status().state === 'idle', action: stop },
     '-', { heading: t('menu.group.settings') },
@@ -170,10 +181,12 @@ const jobMenu = () => {
 
 const STATE = {
   idle: ['', ''],
+  queued: ['clock', 'state.queued'],
   analyzing: ['analyze', 'state.analyzing'],
   analyzed: ['info', 'state.analyzed'],
   waiting: ['question', 'state.waiting'],
   synchronizing: ['sync', 'state.synchronizing'],
+  checking: ['analyze', 'state.checking'],
   finished: ['check', 'state.finished'],
   failed: ['error', 'state.failed'],
 };
@@ -356,7 +369,7 @@ function renderFolders(force) {
   const j = job();
   const busy = active(S.current);
   // Once the job is finished, nothing is left "to copy".
-  const planned = ['analyzed', 'waiting', 'synchronizing'].includes(status().state);
+  const planned = ['queued', 'analyzed', 'waiting', 'synchronizing'].includes(status().state);
   const key = JSON.stringify([j?.id, j?.roots, j?.source, j?.propagate_deletions, j?.propagate_modifications, busy, planned,
     S.overview?.incoming, S.overview?.outgoing]);
   if (key === foldersShown && !force) return;
@@ -425,10 +438,12 @@ function renderActions() {
   const results = !!S.overview?.roots.length;
   const text = {
     idle: results ? t('error.stopped') : lastRun(s),
+    queued: t('state.queued'),
     analyzing: s.open_messages ? t('state.waiting') : t('state.analyzing'),
     analyzed: t('state.plan', { n: plan.new || 0, changed: plan.changed || 0, deleted: plan.deleted || 0 }),
     waiting: t('state.waiting'),
     synchronizing: s.open_messages ? t('state.waiting') : t('state.synchronizing'),
+    checking: t('state.checking'),
     finished: s.failed ? t('run.problems', { n: s.failed })
       : S.overview?.undecided ? t('run.unresolved', { n: S.overview.undecided }) : t('run.success'),
     failed: t('state.stopped_by_problem'),
@@ -512,6 +527,11 @@ function renderFooter() {
   const f = $('footer');
   f.hidden = !active(S.current) || s.state === 'waiting';
   if (f.hidden) return;
+  if (s.state === 'queued') {
+    f.replaceChildren(h('div', { class: 'facts' }, h('span', { class: 'grow ellipsis', title: s.activity }, s.activity),
+      s.paused && h('span', { class: 'bad' }, t('state.paused'))));
+    return;
+  }
   const parts = [];
   let share = null;
   if (s.state === 'analyzing') {

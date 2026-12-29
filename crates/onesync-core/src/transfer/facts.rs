@@ -93,6 +93,14 @@ impl Place {
         self.same_volume(other) || (!self.device.is_empty() && self.device == other.device)
     }
 
+    /// The disk or file server that jobs have to share, see [`crate::queue`]. `None` if it is
+    /// unknown, and for servers with a protocol of their own: there the connection usually is the
+    /// limit, and nobody knows their disks.
+    pub fn shared(&self) -> Option<&str> {
+        let name = if self.device.is_empty() { &self.volume } else { &self.device };
+        (self.medium != Medium::Remote && !name.is_empty()).then_some(name)
+    }
+
     /// What a file looks like through an open handle is exactly what a listing shows later.
     /// FAT rounds times when it stores them, and servers may do anything.
     pub fn is_exact(&self) -> bool {

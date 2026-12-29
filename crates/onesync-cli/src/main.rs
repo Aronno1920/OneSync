@@ -2,6 +2,10 @@
 //!
 //! Exit codes: 0 success, 1 at least one job had problems, 2 wrong usage or settings.
 
+#[cfg(windows)]
+mod service;
+
+use onesync_core::background::{self, Worker};
 use onesync_core::cli;
 use onesync_core::config::DataDir;
 use onesync_core::direct::{self, server};
@@ -10,7 +14,7 @@ use onesync_core::engine::{Engine, Event};
 use onesync_core::i18n;
 use onesync_core::log::{self, stamp, Line};
 use onesync_core::model::LogLevel;
-use onesync_core::schedule::Scheduler;
+use onesync_core::once;
 use onesync_core::session::Goal;
 use onesync_core::{text, Error, Result};
 use std::process::ExitCode;
@@ -18,9 +22,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Options that only this program has.
-const OWN: [(&str, &str); 9] = [
+const OWN: [(&str, &str); 12] = [
     ("--list", "cli.option.list"),
     ("--daemon", "cli.option.daemon"),
+    ("--service", "cli.option.service"),
+    ("--account", "cli.option.account"),
+    ("--copy", "cli.option.copy"),
     ("--quiet", "cli.option.quiet"),
     ("--no-window", "cli.option.no_window"),
     ("--serve", "cli.option.serve"),
@@ -49,7 +56,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<bool> {
     i18n::set_language(&DataDir::language(None));
-    let o = cli::parse(std::env::args().skip(1))?;
+    let mut o = cli::parse(std::env::args().skip(1))?;
     i18n::set_language(&DataDir::language(o.data_dir.clone()));
     let has = |name: &str| o.other.iter().any(|x| x == name);
     if has("--help") || has("-h") {
@@ -60,12 +67,18 @@ fn run() -> Result<bool> {
         println!("OneSync {}", env!("CARGO_PKG_VERSION"));
         return Ok(true);
     }
+    #[cfg(windows)]
+    if has("--service") {
+        std::process::exit(service::command(&o.other, o.data_dir));
+    }
     if has("--serve") {
         if has("--no-window") {
             leave_console();
         }
         return serve(&o);
     }
+    let copy = paths_to_copy(&mut o.other)?;
+    let has = |name: &str| o.other.iter().any(|x| x == name);
     let known = ["--list", "--daemon", "--quiet", "--no-window"];
     if let Some(x) = o.other.iter().find(|x| !known.contains(&x.as_str())) {
         return Err(Error::other(text!("cli.see_help", option = x.as_str())));
@@ -89,19 +102,25 @@ fn run() -> Result<bool> {
         return Ok(true);
     }
 
-    let sync = o.jobs_to_synchronize(&eng)?;
+    let mut sync = o.jobs_to_synchronize(&eng)?;
+    if let Some([from, to]) = copy {
+        let job = once::copy(&from, &to)?;
+        eng.add_once(job.clone())?;
+        sync.push(job);
+    }
     let analyze = o.jobs_to_analyze(&eng)?;
+    let check = o.jobs_to_check(&eng)?;
     let daemon = has("--daemon");
-    if sync.is_empty() && analyze.is_empty() && !daemon {
+    if sync.is_empty() && analyze.is_empty() && check.is_empty() && !daemon {
         usage();
-        return Ok(o.synchronize.is_some() || o.analyze.is_some());
+        return Ok(o.synchronize.is_some() || o.analyze.is_some() || o.check.is_some());
     }
     eng.respect_edition();
     // In the log as well, because nobody sees what a scheduled task prints.
     eng.edition().check().inspect_err(|e| eng.log.add(LogLevel::Error, e))?;
     let mut printer = Printer { eng: eng.clone(), last: 0, quiet: has("--quiet") || has("--no-window") };
     let mut runs = Vec::new();
-    for (jobs, goal) in [(&analyze, Goal::Analyze), (&sync, Goal::Synchronize)] {
+    for (jobs, goal) in [(&analyze, Goal::Analyze), (&sync, Goal::Synchronize), (&check, Goal::Check)] {
         for j in jobs {
             // Nobody is there to decide, so the settings for automatic mode apply.
             runs.push((j, goal, eng.start(&j.id, goal, true)?));
@@ -132,13 +151,25 @@ fn run() -> Result<bool> {
         }
     }
     if daemon {
-        let _scheduler = Scheduler::start(eng.clone(), o.light);
+        let mut worker = Worker::start(eng.clone(), o.light)?;
         loop {
+            worker.tick();
             printer.print();
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(background::TICK);
         }
     }
     Ok(ok)
+}
+
+/// Take `--copy` and the two paths behind it out of the options.
+fn paths_to_copy(options: &mut Vec<String>) -> Result<Option<[String; 2]>> {
+    let Some(at) = options.iter().position(|o| o == "--copy") else { return Ok(None) };
+    let paths: Vec<String> = options.drain(at..options.len().min(at + 3)).skip(1).collect();
+    // Windows takes \" for a quotation mark inside a path, and both paths become one.
+    match <[String; 2]>::try_from(paths) {
+        Ok(two) if !two.iter().any(|p| p.starts_with('-') || p.trim().is_empty() || p.contains('"')) => Ok(Some(two)),
+        _ => Err(Error::other(text!("cli.needs_two_paths", option = "--copy"))),
+    }
 }
 
 /// Offer a folder to other computers until somebody ends the program.

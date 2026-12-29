@@ -120,6 +120,13 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     f.write_all(text.as_bytes()).map_err(io)?;
     f.sync_all().map_err(io)?;
     drop(f);
+    // Another program may be reading it at this moment.
+    for _ in 0..20 {
+        match fs::rename(&tmp, path) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => std::thread::sleep(std::time::Duration::from_millis(25)),
+            other => return other.map_err(io),
+        }
+    }
     fs::rename(&tmp, path).map_err(io)
 }
 

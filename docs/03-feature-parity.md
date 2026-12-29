@@ -1,4 +1,4 @@
-# OneSync 1.2: feature parity with Allway Sync 22.0.1
+# OneSync 1.4: feature parity with Allway Sync 22.0.1
 
 The features are those found in [01-allway-sync-analysis.md](01-allway-sync-analysis.md). How each one was checked is in [04-test-report.md](04-test-report.md).
 
@@ -20,7 +20,7 @@ The features are those found in [01-allway-sync-analysis.md](01-allway-sync-anal
 | Class | Tested | Built | No |
 |---|---|---|---|
 | Essential | 31 | 1 | 0 |
-| Advanced | 18 | 2 | 3 |
+| Advanced | 19 | 3 | 1 |
 | Optional | 11 | 1 | 3 |
 | Future | 0 | 0 | 4 |
 
@@ -81,7 +81,7 @@ The largest gap is cloud storage with a login of the provider, such as Google Dr
 | Path variables such as `<date>` and `%USERPROFILE%` | Advanced | Tested | |
 | Locks for folders that several computers synchronize | Advanced | Tested | Simulated on one computer |
 | Commands before, after and on error, with variables | Advanced | Tested | |
-| Copy files that other programs have locked | Advanced | No | Such files are reported and copied next time |
+| Copy files that other programs have locked | Advanced | Tested | Needs administrator rights, as Windows makes shadow copies only for them. Otherwise such files are reported and copied next time |
 | Detect renamed files | Optional | No | Allway Sync has no such feature either |
 
 ## Places
@@ -117,7 +117,7 @@ The largest gap is cloud storage with a login of the provider, such as Google Dr
 | Start with Windows | Advanced | Tested | The entry was checked, without logging on again |
 | Command line of Allway Sync | Advanced | Tested | |
 | Second program without a window, for scripts | Advanced | Tested | |
-| Windows service | Advanced | No | `onesync-cli --daemon` in a Task Scheduler task comes close |
+| Windows service | Advanced | Built | Also shows its jobs in the window and lends it shadow copies. What it does was tested with `onesync-cli --daemon`, which works in the same way |
 | Portable on a USB drive | Optional | Tested | On a local disk |
 
 ## Not in Allway Sync
@@ -130,6 +130,9 @@ The largest gap is cloud storage with a login of the provider, such as Google Dr
 | Large files in parts, continued after an interruption | Tested |
 | Only changed parts of large files are sent to servers | Tested |
 | Speed limit for all jobs together, also only at certain times | Tested |
+| Jobs on the same disk take turns, others run at the same time | Tested |
+| Checking the contents of files that are already synchronized, and which side is damaged | Tested |
+| Copying once from the command line, without a job | Tested |
 | Encrypted direct transfer between two computers with OneSync | Tested on one computer |
 | History of all runs | Tested |
 | Filters described in words, and a check what happens to a certain path | Tested |

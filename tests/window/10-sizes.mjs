@@ -51,7 +51,7 @@ export default async ({ root, ev, shot, resize, key, click, sleep, ok, state, er
         return { sideways: e.scrollWidth - e.clientWidth, down: e.scrollHeight - e.clientHeight, outside: d.left < 0 || d.top < 0 || d.right > innerWidth || d.bottom > innerHeight }; })()`);
       if (p.sideways > 0 || p.outside) wrong.push(`${page} ${JSON.stringify(p)}`);
       // On a large screen, scrolling is left to the pages that are long by nature.
-      if (height > 1000 && p.down > 0 && !['filters', 'handling', 'automatic', 'actions', 'job_actions', 'transfers', 'rules'].includes(page)) wrong.push(`${page} scrolls by ${p.down}`);
+      if (height > 1000 && p.down > 0 && !['general', 'filters', 'handling', 'automatic', 'actions', 'job_actions', 'transfers', 'rules'].includes(page)) wrong.push(`${page} scrolls by ${p.down}`);
       if (width === 1920 && ['general', 'log', 'filters'].includes(page)) await shot(`81-${page}`);
     }
     ok(`${size}: every page of the options fits in`, !wrong.length, wrong.join('; '));

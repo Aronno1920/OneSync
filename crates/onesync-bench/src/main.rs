@@ -38,7 +38,10 @@ A place is a folder, or a .json file with the location of a server as it stands 
 job (one of the two has to be a folder). Test files are made in a folder of their own inside each
 of them, and deleted at the end.
 
-  --only large,small,recovery   What to measure. Everything if not given.
+  --only large,small,recovery   What to measure. These three if not given. There is also
+                                jobs-large and jobs-small: two jobs that are started together,
+                                each with a large file or many small ones. And check-large and
+                                check-small: how long it takes to check the copies afterwards.
   --rounds N                    How often to measure every way. 5 if not given.
   --large MB                    Size of the large file. 2048 if not given.
   --small N                     Number of small files. 10000 if not given.
@@ -49,6 +52,8 @@ of them, and deleted at the end.
                                 4x8        4 parts of 8 MB at the same time
                                 f16        16 files at the same time
                                 robocopy, robocopy16   for comparison (Windows)
+                                queue      two jobs take turns if they share a disk
+                                together   two jobs run at the same time in any case
                                 A trailing + reads every copy back and compares it.
                                 A trailing ! goes around the file cache.
   --json FILE                   Also write all measurements to a file.
@@ -122,7 +127,7 @@ fn contender(name: &str) -> Result<Contender> {
     let (verify, unbuffered) = (name[plain.len()..].contains('+'), name[plain.len()..].contains('!'));
     transfers.cache = match unbuffered {
         true => Cache::Around,
-        false if plain == "auto" => Cache::Automatic,
+        false if ["auto", "queue", "together"].contains(&plain) => Cache::Automatic,
         false => Cache::Use,
     };
     let how = if let Some(n) = plain.strip_prefix("robocopy") {
@@ -136,7 +141,8 @@ fn contender(name: &str) -> Result<Contender> {
         How::Robocopy { args }
     } else {
         match plain {
-            "auto" => {}
+            "auto" | "queue" => {}
+            "together" => transfers.queue = false,
             "system" => transfers.way = Way::System,
             "stream" => transfers.way = Way::Stream,
             p if p.starts_with('f') => transfers.files = p[1..].parse()?,
@@ -157,10 +163,12 @@ fn contender(name: &str) -> Result<Contender> {
 #[derive(Serialize, Deserialize)]
 struct Task {
     data: PathBuf,
-    from: Location,
-    to: Location,
+    /// Where every job copies from and to.
+    jobs: Vec<(Location, Location)>,
     transfers: Transfers,
     verify: bool,
+    /// Afterwards, compare the contents of all files.
+    check: bool,
     /// Say now and then how far it is.
     chatty: bool,
 }
@@ -169,6 +177,12 @@ struct Task {
 struct Report {
     analysis: f64,
     transfer: f64,
+    /// Seconds until the first of several jobs was finished.
+    #[serde(default)]
+    first: f64,
+    /// Seconds for checking the files.
+    #[serde(default)]
+    check: f64,
     copied: u64,
     failed: u64,
 }
@@ -183,28 +197,54 @@ struct Sample {
     report: Option<Report>,
 }
 
-/// A whole job, as users run it.
+/// Whole jobs, as users run them.
 fn work(task: Task) -> Result<()> {
     let eng = Engine::open(DataDir::locate(Some(task.data))?, true, Box::new(|_| {}))?;
     // After an interruption, the second run finds the job as it was.
     if eng.profile().jobs.is_empty() {
-        let mut job = Job { name: "Benchmark".into(), source: Some(0), ..Default::default() };
-        // The number of files at the same time comes from the general settings.
-        job.rules = Rules { files: 0, verify: task.verify, ..Default::default() };
-        let go_on = PerMode::new(OnWarning::Ignore, OnWarning::Ignore);
-        job.handling.substantial_difference = go_on;
-        job.handling.other_warning = go_on;
-        (job.roots[0].location, job.roots[1].location) = (task.from, task.to);
+        let make = |(n, (from, to)): (usize, (Location, Location))| {
+            let mut job = Job { name: format!("Benchmark {n}"), source: Some(0), ..Default::default() };
+            // The number of files at the same time comes from the general settings.
+            job.rules = Rules { files: 0, verify: task.verify, ..Default::default() };
+            let go_on = PerMode::new(OnWarning::Ignore, OnWarning::Ignore);
+            job.handling.substantial_difference = go_on;
+            job.handling.other_warning = go_on;
+            (job.roots[0].location, job.roots[1].location) = (from, to);
+            job
+        };
+        let jobs: Vec<Job> = task.jobs.into_iter().enumerate().map(make).collect();
         eng.update(|p| {
             p.settings.transfers = task.transfers;
             p.settings.log_level = LogLevel::Error;
-            p.jobs.push(job);
+            p.jobs = jobs;
             Ok(())
         })?;
     }
-    let job = eng.profile().jobs[0].id.clone();
+    let jobs: Vec<String> = eng.profile().jobs.into_iter().map(|j| j.id).collect();
     let mut report = Report::default();
-    for goal in [Goal::Analyze, Goal::Synchronize] {
+    if jobs.len() > 1 {
+        let since = Instant::now();
+        let mut runs = jobs.iter().map(|j| eng.start(j, Goal::Synchronize, false)).collect::<onesync_core::Result<Vec<_>>>()?;
+        while !runs.is_empty() {
+            if let Some(n) = runs.iter().position(|r| r.is_finished()) {
+                if !runs.remove(n).join().unwrap_or(false) {
+                    return Err("A job failed.".into());
+                }
+                if report.first == 0.0 {
+                    report.first = since.elapsed().as_secs_f64();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        report.transfer = since.elapsed().as_secs_f64();
+        for j in &jobs {
+            report.copied += eng.session(j).counters.read().files_copied.load(Relaxed);
+        }
+        println!("{}", serde_json::to_string(&report)?);
+        return Ok(());
+    }
+    let job = jobs[0].clone();
+    for goal in [Goal::Analyze, Goal::Synchronize, Goal::Check].into_iter().take(if task.check { 3 } else { 2 }) {
         let since = Instant::now();
         let run = eng.start(&job, goal, false)?;
         while task.chatty && !run.is_finished() {
@@ -214,7 +254,15 @@ fn work(task: Task) -> Result<()> {
             std::thread::sleep(Duration::from_millis(50));
         }
         let success = run.join().unwrap_or(false);
-        *(if goal == Goal::Analyze { &mut report.analysis } else { &mut report.transfer }) = since.elapsed().as_secs_f64();
+        let took = since.elapsed().as_secs_f64();
+        match goal {
+            Goal::Analyze => report.analysis = took,
+            Goal::Synchronize => {
+                report.transfer = took;
+                report.copied = eng.session(&job).counters.read().files_copied.load(Relaxed);
+            }
+            Goal::Check => report.check = took,
+        }
         if !success {
             for m in eng.overview(&job).messages {
                 eprintln!("{}", m.text);
@@ -224,7 +272,7 @@ fn work(task: Task) -> Result<()> {
     }
     let s = eng.session(&job);
     let c = s.counters.read();
-    (report.copied, report.failed) = (c.files_copied.load(Relaxed), c.failed.load(Relaxed));
+    report.failed = c.failed.load(Relaxed);
     println!("{}", serde_json::to_string(&report)?);
     Ok(())
 }
@@ -235,17 +283,19 @@ fn start(task: &Task) -> Result<Running> {
     Ok(Running::start(&mut command)?)
 }
 
-/// Copy everything in `from` to `to`, which does not exist yet.
-fn measure(c: &Contender, from: &Site, to: &Site, data: &Path) -> Result<Sample> {
+/// Copy everything in `from` to `to`, which does not exist yet. With several jobs, each has a
+/// folder of its own in both, named after its number. `check` measures checking the copies instead.
+fn measure(c: &Contender, from: &Site, to: &Site, data: &Path, jobs: usize, check: bool) -> Result<Sample> {
     match &c.how {
         How::OneSync { transfers, verify } => {
             data::remove(data)?;
+            let job = |n: usize| (from.inside(&n.to_string()).location, to.inside(&n.to_string()).location);
             let task = Task {
                 data: data.into(),
-                from: from.location.clone(),
-                to: to.location.clone(),
+                jobs: if jobs > 1 { (1..=jobs).map(job).collect() } else { vec![(from.location.clone(), to.location.clone())] },
                 transfers: transfers.clone(),
                 verify: *verify,
+                check,
                 chatty: false,
             };
             let mut p = start(&task)?;
@@ -254,8 +304,9 @@ fn measure(c: &Contender, from: &Site, to: &Site, data: &Path) -> Result<Sample>
             if code != 0 {
                 return Err(format!("{} ended with code {code}", c.name).into());
             }
+            let report: Report = serde_json::from_str(output.trim())?;
             // OneSync has waited for the disk already.
-            Ok(Sample { stored: usage.seconds, report: Some(serde_json::from_str(output.trim())?), usage })
+            Ok(Sample { stored: if check { report.check } else { usage.seconds }, report: Some(report), usage })
         }
         How::Robocopy { args } => {
             let (Some(from), Some(to)) = (&from.path, &to.path) else { return Err("robocopy knows only folders".into()) };
@@ -297,7 +348,7 @@ fn offer(what: &str, areas: &(Area, Area)) -> Result<Site> {
     let from = areas.0 .0.inside(what);
     if from.path.is_none() {
         eprintln!("Sending the test files to the server");
-        measure(&contender("auto")?, &Site::folder(&here(areas).join(what)), &from, &here(areas).join("state"))?;
+        measure(&contender("auto")?, &Site::folder(&here(areas).join(what)), &from, &here(areas).join("state"), 1, false)?;
     }
     Ok(from)
 }
@@ -319,7 +370,7 @@ fn compare(what: &str, names: &[String], o: &Options, areas: &(Area, Area), byte
             let to = areas.1 .0.inside(&format!("copy{round}-{i}"));
             data::forget(&files)?;
             std::thread::sleep(Duration::from_millis(500));
-            let s = measure(&ways[i], &from, &to, &data)?;
+            let s = measure(&ways[i], &from, &to, &data, if what.starts_with("jobs-") { 2 } else { 1 }, what.starts_with("check-"))?;
             if to.count()? != files.len() {
                 return Err(format!("{} has not copied everything", ways[i].name).into());
             }
@@ -362,6 +413,12 @@ fn table(all: &[Series]) {
             mid(s, |x| x.usage.memory as f64) / (1u64 << 20) as f64,
         );
     }
+    for s in &order {
+        let first = mid(s, |x| x.report.as_ref().map_or(0.0, |r| r.first));
+        if first > 0.0 {
+            println!("\n{}: first job finished after {first:.2} s", s.way);
+        }
+    }
 }
 
 /// End a transfer halfway like a power failure would, and see what the next run has to do.
@@ -374,7 +431,7 @@ fn recovery(o: &Options, areas: &(Area, Area), bytes: u64) -> Result<()> {
     println!("|---|---|---|---|---|");
     for round in 1..=o.rounds {
         let mut task =
-            Task { data: data.clone(), from: from.location.clone(), to: to.location.clone(), transfers: Transfers::default(), verify: false, chatty: true };
+            Task { data: data.clone(), jobs: vec![(from.location.clone(), to.location.clone())], transfers: Transfers::default(), verify: false, check: false, chatty: true };
         to.remove()?;
         data::remove(&data)?;
         data::forget(&files)?;
@@ -404,7 +461,7 @@ fn recovery(o: &Options, areas: &(Area, Area), bytes: u64) -> Result<()> {
         }
         to.remove()?;
         data::forget(&files)?;
-        let whole = measure(&contender("auto")?, &from, &to, &data)?;
+        let whole = measure(&contender("auto")?, &from, &to, &data, 1, false)?;
         println!(
             "| {round} | {} MB | {:.2} s | {} MB | {:.2} s |",
             at >> 20,
@@ -457,6 +514,23 @@ fn run(o: &Options) -> Result<()> {
                 let bytes = data::small(&here(&areas).join("small"), o.small)?;
                 let ways = ["auto", "f1", "f2", "f4", "f8", "f16", "f32", "robocopy", "robocopy8", "robocopy32"];
                 let series = compare("small", &names(&ways), o, &areas, bytes)?;
+                table(&series);
+                all.extend(series);
+            }
+            "jobs-large" | "jobs-small" => {
+                let mut bytes = 0;
+                for n in ["1", "2"] {
+                    let dir = here(&areas).join(what).join(n);
+                    bytes += if what == "jobs-large" { data::large(&dir, o.large)? } else { data::small(&dir, o.small)? };
+                }
+                let series = compare(what, &names(&["queue", "together"]), o, &areas, bytes)?;
+                table(&series);
+                all.extend(series);
+            }
+            "check-large" | "check-small" => {
+                let dir = here(&areas).join(what);
+                let bytes = if what == "check-large" { data::large(&dir, o.large)? } else { data::small(&dir, o.small)? };
+                let series = compare(what, &names(&["auto"]), o, &areas, bytes)?;
                 table(&series);
                 all.extend(series);
             }

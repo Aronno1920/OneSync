@@ -60,21 +60,28 @@ crates/onesync-core    engine library
     adaptive    number of files at the same time, by measuring
     parts       one file in parts, with a checksum for each
     checkpoint  continuing after an interruption
+    sum         checksums that are remembered, and of what a storage really has
     limit       speed limit
     native/     functions of Windows and Unix
   direct/     direct transfer between two computers with OneSync: protocol and server
   scan        directory enumeration
   plan        change detection and decisions (pure logic)
   exec        safe file operations
+  check       reads files that count as the same and compares their contents
   versioning  old versions and retention
   actions     commands before, after and on error
   locks       one synchronization per folder and per job at a time
+  queue       jobs that use the same disk take turns
+  shadow      files that other programs have locked, from a shadow copy of their volume
   db          sync state and statistics
   log         event log in memory and in a database of its own
   session     one job's run: analyze, review, synchronize
   schedule    triggers by the clock and by events
   watch/      the trigger *When files change*
+  background  one program starts the jobs, windows show and control what it does
+  service     set up, start, stop, remove and be the Windows service
   engine      all jobs, event stream
+  once        copies without a saved job, for the command line
   cli         command line syntax, shared by both programs
 crates/onesync-app     desktop shell: splash screen, window, tray, Explorer menu, Task Scheduler
 crates/onesync-cli     the same engine without a window
@@ -101,7 +108,7 @@ These are requirements, each covered by a test. [04-test-report.md](04-test-repo
 8. Modified on one side and deleted on the other: the modified file wins.
 9. State is saved per file as soon as its operation succeeds, so an interrupted run resumes correctly.
 10. If moving to the Recycle Bin is not possible, the file goes to the versions folder instead of being deleted.
-11. Overlapping roots (one inside another) are rejected.
+11. Overlapping roots (one inside another) are rejected, also if they are reached through links or short names, or do not exist yet. The only exception is a one-way job without deletions for a single file at the top of its source, because one file cannot contain itself.
 12. *Mass deletion* is an additional warning class: more than half of the known files would be deleted, or a root became empty. Default: Alert in manual mode, Stop in automatic mode.
 13. "Copy from this folder" never becomes a deletion. If the chosen folder does not have the file, the choice is refused.
 14. Temporary files carry the mark of the computer and job that wrote them. The next synchronization of that job removes its own leftovers at once, unless a transfer can be continued with them, and those of others only after a day, because another computer could still be writing them.
@@ -110,6 +117,8 @@ These are requirements, each covered by a test. [04-test-report.md](04-test-repo
 17. An interrupted transfer is continued only if the original is the same version, and the unfinished file is still there and long enough. A checkpoint lists only parts that had reached the disk before. If anything is in doubt, the file is copied from the beginning.
 18. Connections to servers are encrypted. `http://` is accepted only for this computer. An SSH server must show the key that the user has confirmed; a different one is an error, not a question.
 19. A folder that is offered to other computers can only be used with the access code. Nothing outside it can be reached, not even through links, and with `--read-only` nothing can be changed.
+20. Checking files never modifies any folder and never proposes a direction. When the contents differ, only the user decides which version is right.
+21. From a shadow copy, a file is taken only if it is the version that was analyzed. A locked file that was created within the last hour is left alone, because it is probably still being written.
 
 ## 5. Change detection and decisions
 
@@ -151,14 +160,60 @@ First sync: files are equal if size matches and times are within 2 seconds. If a
 | State | Meaning | Followed by |
 |---|---|---|
 | Idle | No results | Analyzing |
+| Queued | Another job uses the same disk | Analyzing or Synchronizing, as soon as it is the turn of this job |
 | Analyzing | Folders are being compared | Analyzed if only the analysis was requested, Waiting if there are questions, otherwise Synchronizing |
 | Analyzed | Results are ready for review | Synchronizing with exactly these results, or Analyzing again. Automatic runs always analyze again. Triggers by the clock wait for 15 minutes after the last look at the results |
 | Waiting | Synchronization was requested and goes on by itself once every question is answered | Synchronizing |
 | Synchronizing | Files are being copied and deleted | Finished, even if single files failed |
+| Checking | The files that count as the same are being read | Analyzed, so that the user can look at what was found. Without a window Finished |
 | Finished | Done, with a summary | Analyzing |
 | Failed | An error ended the run | Analyzing |
 
 *Stop* leads from every active state back to Idle.
+
+**Several jobs**
+
+Jobs that use the same disk take turns, all others run at the same time (`queue.rs`). This is not about safety: no data would be at risk if all of them ran at once. It means that the first job is finished sooner. Whether all of them together take less time depends on the disk; [on the server where it was measured](05-transfer-engine.md#two-jobs-on-the-same-disk) they do not. A job takes its turn before its first command and before it reads anything.
+
+- **What counts as the same disk:** the same local disk, whatever the drive letter, or the same file server (SMB). Servers with a protocol of their own do not count, because usually the connection is the limit there and nobody knows their disks. A disk that Windows does not name counts by its volume, and a job whose disks are unknown does not wait.
+- **Order:** the order in which the jobs were started. A job goes first if it shares nothing with those that are running; after ten minutes, nobody is passed over any more.
+- **Nobody is held up by a job that does nothing:** one that is paused, or waits for an answer, a retry or other computers while no file is being copied. When it goes on, it does not get in line again, except after the questions before a synchronization.
+- **Shown** as *Waiting for its turn*, with the job that it waits for, also in the log. The time in line is not part of the duration in the history.
+- **Switched off** under *Options > Transfers*, which also releases the jobs that are waiting.
+- **One program only:** a scheduled task or a second OneSync with its own settings does not know about the jobs of the first one.
+
+**Checking files**
+
+Comparing size and time does not notice when a disk damages a file, or when somebody changes it and sets the old time again. *Check files* (`Goal::Check`, `check.rs`) finds that.
+
+- **What is read:** after an analysis, all files that count as the same in every folder, completely and past the file cache. OneSync on another computer calculates the checksums itself; other servers have to send the files. Excluded files, and those that are waiting to be copied, are not read.
+- **Which side is damaged:** the database keeps the checksum of every file from the time when it was copied or last checked. A checksum counts only as long as the records that it belongs to are the same. Without one, the majority decides if there are three folders or more. Otherwise the report says that the contents differ and that nothing shows which version is right. A file that the disk cannot read any more counts as damaged; one that is locked, or on a server that does not answer, as not checked.
+- **What happens then:** nothing by itself. The files are in the list under *Conflicts* without a direction, and the user chooses one after looking at the versions. An automatic repair would be wrong for programs that change files on purpose without a new time, such as encrypted containers, and could replace the last good version.
+- **Repairing** never takes over parts of the damaged version, although a changed large file on a server is usually sent in parts. The checksums of its parts are forgotten as soon as damage is found.
+- **When:** by hand from the *Job* menu, or with `onesync-cli --check` in a scheduled task. There is no trigger of its own yet. The exit code is 1 if something was found, and the custom action for errors runs.
+
+**Copies without a job**
+
+`onesync-cli --copy <from> <to>` copies everything in a folder, or one file, into another folder. It is a one-way job that exists only in memory (`once.rs`), so everything that protects saved jobs protects it too: temporary names, verification, old versions, and the queue.
+
+- **Nothing is deleted** at the destination. Files that are different there are replaced, also if they are newer, as with other copy programs. The replaced version is kept as an old version, and the log names the newer ones.
+- **The same command continues** what was interrupted, because the ID of the job is made from both paths. Unfinished parts of large files are used again.
+- **No records:** files are always compared by size and time. A destination that has been deleted meanwhile is therefore simply made again, while a saved job reports it as missing. Afterwards nothing of the job is left except its entry in the history.
+- **Settings:** those for transfers and the general commands apply. Failed files are tried again after 5 seconds, up to three times.
+- Only for paths of this computer and its network. Folders on other servers need a saved job, because they need an account.
+
+**Files in use**
+
+If another program has locked a file, OneSync reads it from a shadow copy of its volume (`shadow.rs`), which shows everything as it was at one moment.
+
+- **When:** as soon as the first locked file turns up. There is at most one shadow copy per volume and run, and a run without locked files makes none.
+- **Rights:** Windows makes shadow copies only for administrators. OneSync does not ask for more rights than it was started with. Without them, the log says so once per run, and everything follows the settings under *Warnings and errors* as before.
+- **It does not stay behind:** it belongs to the connection to the Volume Shadow Copy service (context `VSS_CTX_FILE_SHARE_BACKUP`) and disappears at the end of the run. If OneSync is killed, Windows keeps it until the computer starts again; that was tried. Therefore a file in the folder `locks` names every shadow copy before it exists, and the program keeps this file locked. The next start removes the shadow copies whose program is gone, and no others.
+- **What the copy is worth:** the file is in the state that a power failure at that moment would have left. Databases and mail programs can deal with that. Other programs are not asked to prepare for it.
+- **Later changes:** as long as a program keeps a file open, Windows shows its old size and time in listings. OneSync therefore remembers these files and asks for each of them at the next analysis. A file that was closed when it was last copied, and has been open ever since, is noticed only once it is closed.
+- **Not when files change:** a run that was started by a change waits until the file is closed, as described below. Otherwise a large database would be copied again after every change. A job that should copy such files needs a set time or an interval as well.
+- **Side effect:** Windows limits the space for shadow copies of a volume. If it is used up, Windows removes the oldest ones, which can be those of *Previous versions*. *Options > Transfers* switches shadow copies off.
+- Not for files on network shares, and not for *Check files*, which reports locked files as not checked.
 
 **When files change**
 
@@ -186,6 +241,36 @@ Implemented in `watch/`. Every job with this trigger has a guard with a thread o
 
 **Why jobs did not start in version 1.1.0.** An automatic start was refused for 15 minutes after an analysis or any look at its results, so that the list would not change under somebody's eyes. This also applied to *When files change*. The refusal was not logged, and the job looked as if nothing had been noticed. Whoever set up a job, pressed *Analyze* and then changed a file to try it out was always in these 15 minutes. The other defects that were found on the way are listed in the [test report](04-test-report.md#defects-found-and-fixed).
 
+**Work in the background**
+
+The Windows service and `onesync-cli --daemon` do the same work (`background.rs`). Only one program at a time does it for one folder of settings; a second one ends with a message. Windows with the same settings leave all automatic starts to it, except those *When OneSync is closed*, and take over within a second when it ends.
+
+The programs share only the folder of the settings:
+
+| What | How | Why |
+|---|---|---|
+| Who works in the background; whether a window is open, pauses all jobs, or shows a plan that nobody has decided on yet | Locked files in the folder `locks` | The system releases them even if a program is killed |
+| What the jobs are doing | Table `live`, written only when something changes, every half second at most | The window reads it once per second. It counts only while the lock is held |
+| Stop, pause, resume, lend a shadow copy | Table `requests`, looked at every half second | |
+| Log lines | Column `background` in the log | The window adds the lines of the other program to its own |
+| Settings | `settings.json` is read again when it has changed | |
+
+- **The window stays in charge:** it can stop and pause these jobs. If it is closed, paused jobs go on, because nobody could resume them otherwise. A plan under review holds back automatic starts there as it does in the window.
+- **A job runs in one program at a time.** While it runs elsewhere, starting, changing or deleting it is refused.
+- **Shadow copies:** the service has the rights of an administrator if its account is one, so it lends shadow copies to windows that were started without these rights. A window holds a lock as long as it needs one.
+
+**Windows service**
+
+`service.rs` sets it up with the functions of Windows, `onesync-cli --service run` is the service.
+
+- **Account:** the one of the user, so that settings, passwords, activation and the access to other computers are the same. Windows wants its password for that. OneSync checks it, passes it on and does not store it. The account receives the right *Log on as a service* and keeps it when the service is removed, because other services may need it too.
+- **Start:** automatic (delayed), so that logging on does not take longer. If it fails, Windows starts it again after 1, 5 and 30 minutes.
+- **Rights:** only setting up and controlling it needs an administrator. The window starts `onesync-cli --service` for that and never runs with these rights itself.
+- **One per computer.** Another copy of OneSync does not touch it, unless the program of the service is gone.
+- **When the computer is idle:** the service looks at everybody who is logged on. If nobody is, the computer counts as idle. Windows does not tell when somebody last used the screen and keyboard of the computer itself, so whoever is logged on there counts as busy until the computer is locked.
+- **Network drives:** drive letters of network drives exist only for people who are logged on, so OneSync uses the share that the letter stands for (`HKCU\Network`).
+- **Installer:** stops the service before it replaces files and starts it afterwards. Uninstalling removes it, but not if the installer of a newer version uninstalls the old one first.
+
 ## 6. Storage design
 
 SQLite tables:
@@ -196,9 +281,12 @@ SQLite tables:
 | `roots(job, root, identity)` | The place that the records of a root belong to |
 | `partial(job, root, key, temp, token, source, size, part, hashes)` | Checkpoints: which parts of an unfinished file have arrived |
 | `parts(job, root, key, size, mtime, tag, part, hashes)` | Checksums of the parts of large files on servers, so that next time only changed parts are sent |
-| `runs(job, started, finished, automatic, success, summary, ...)` | History and statistics |
+| `sums(job, key, version, part, hash)` | Checksum of a file when it was copied or last checked, for the rows of `state` with this version. `part` is 0 for one of the whole file, otherwise it is made of the checksums of parts of this size |
+| `open_files(job, key, root)` | Files that were read from a shadow copy. The analysis asks for their size and time one by one |
+| `runs(job, started, finished, automatic, success, summary, checked, ...)` | History and statistics. `checked` marks runs that only checked files; they do not count as synchronizations |
+| `live(job, status)`, `requests(id, what, about, lock, answer)` | What the program in the background is doing, and what windows want from it. Empty when it has ended |
 
-The event log has a database of its own, `onesync-log.db`, so that it never holds up the records: `log(id, time, level, text)` with one row per message and the time in Unix milliseconds. A thread of its own writes the messages in groups, 100 ms after the first one at the latest. If the database cannot be written, the window says so once, jobs go on, and the messages wait for the next attempt. By decision of the owner, there is no limit for its size and no text file. *Open event log* writes all messages into a temporary text file and opens that. `-lf` puts the database into another folder.
+The event log has a database of its own, `onesync-log.db`, so that it never holds up the records: `log(id, time, level, text, background)` with one row per message and the time in Unix milliseconds. `background` marks what the program in the background has written. A thread of its own writes the messages in groups, 100 ms after the first one at the latest. If the database cannot be written, the window says so once, jobs go on, and the messages wait for the next attempt. By decision of the owner, there is no limit for its size and no text file. *Open event log* writes all messages into a temporary text file and opens that. `-lf` puts the database into another folder.
 
 If a root points to a different place than its records, they are ignored, which turns the next run into a first sync without deletions. They are removed only when a synchronization starts, so correcting a mistyped path before that brings them back.
 
@@ -210,10 +298,10 @@ The options have a list of pages on the left: six for the program, then six for 
 
 | Page | Groups |
 |---|---|
-| General | Language and localization; Application startup; Program; Notifications for automatic jobs |
+| General | Language and localization; Application startup; Windows service; Program; Notifications for automatic jobs |
 | User interface | Theme; List of results |
 | Event log | Where messages go; Detail |
-| Transfers | Speed limit; How files are copied; Special cases |
+| Transfers | Speed limit; How files are copied; Several jobs; Locked files; Special cases |
 | General actions | Commands; Variables |
 | Jobs and groups | Order of jobs; Groups |
 | Synchronization rules | Direction; What is passed on; Comparing; Copying |
@@ -353,7 +441,26 @@ Whoever changes the program itself can remove the check, as with every check tha
 | 7 | Transfer engine; remote storage: SFTP, WebDAV, S3-compatible, OneSync on another computer | Same sync suite against live test servers; a measurement for every choice | Done, FTP left out because it is usually not encrypted |
 | 8 | Packaging and user guide | Installer built and tried, also over an older version | Done |
 | 9 | New appearance: one set of colors, sizes and icons for all windows | All window tests pass unchanged; pictures of the real window looked at in light, dark and Arabic; contrast measured | Done |
-| Later | OAuth providers, Azure, MTP, Windows service, locked files, per-file encryption, user guide and installer in all languages | | Open |
+| 10 | Queue: jobs that use the same disk take turns | Tests for order, stop, pause and questions; two jobs on one disk measured with and without it | Done |
+| 11 | Checking the contents of files that are already synchronized | A changed byte with unchanged size and time is found, on the right side, and nothing is modified | Done |
+| 12 | One-off copies: `onesync-cli --copy A B` | Tried with the finished program, also interrupted and continued; the list of jobs stays as it was | Done |
+| 13 | Copying files that are in use, from a shadow copy | A file that another program has locked arrives complete; no shadow copy is left behind | Done |
+| 14 | Windows service | Jobs run after a restart without anybody logged on; the window shows what the service does | Built; a real service and a restart have not been tried |
+| Later | OAuth providers, Azure, MTP, per-file encryption, user guide and installer in all languages | | Open |
+
+### Plan for milestones 10 to 14
+
+Decided on 2026-12-29, to be built in this order. Every one of them ends with tests, texts in all languages and updated documents before the next one begins.
+
+**10. Queue.** Described in section 5 under *Several jobs*.
+
+**11. Checking contents.** Described in section 5 under *Checking files*.
+
+**12. One-off copies.** Described in section 5 under *Copies without a job*.
+
+**13. Files in use.** Described in section 5 under *Files in use*.
+
+**14. Windows service.** Described in section 5 under *Work in the background* and *Windows service*.
 
 ## 13. Risks
 

@@ -77,6 +77,8 @@ pub enum Question {
     ModifiedAndDeleted,
     /// A file on one root, a folder on another.
     KindMismatch,
+    /// Equal sizes and times, but the contents differ. Only found by reading them.
+    Contents,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -134,6 +136,12 @@ impl Item {
         self.group.iter().all(|g| g.is_some() && *g == self.group[0])
     }
 
+    /// Number of the recorded version, if all roots still look exactly like it.
+    pub fn recorded(&self) -> Option<i64> {
+        let v = self.sides[0].version;
+        v.filter(|_| self.sides.iter().all(|s| s.state == SideState::Unchanged && s.version == v))
+    }
+
     /// Roots holding the same version as `root`, including itself.
     pub fn same_as(&self, root: usize) -> Vec<usize> {
         (0..self.sides.len())
@@ -145,6 +153,17 @@ impl Item {
     pub fn needs_record(&self) -> bool {
         self.in_sync()
             && self.sides.iter().any(|s| s.state != SideState::Unchanged || s.version != self.sides[0].version)
+    }
+
+    /// The contents turned out to be different, although nothing else shows it. Roots with the
+    /// same number in `groups` hold the same contents. Nothing is proposed: that takes somebody
+    /// who knows the file.
+    pub fn found_different(&mut self, groups: &[usize], note: Text) {
+        self.group = groups.iter().zip(&self.sides).map(|(g, s)| s.entry.as_ref().map(|_| *g)).collect();
+        self.status = ItemStatus::Changed;
+        self.question = Some(Question::Contents);
+        (self.proposed, self.action, self.overridden) = (Action::Nothing, Action::Nothing, false);
+        self.note = Some(note);
     }
 
     /// Choose a different action. Returns `false` and changes nothing if that is not possible.

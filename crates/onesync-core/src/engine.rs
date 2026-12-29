@@ -1,15 +1,19 @@
 //! All jobs together: the interface used by the desktop program and the command line.
 
+use crate::background;
 use crate::config::{self, DataDir, Export};
 use crate::db::{Db, RunRecord, Totals};
 use crate::edition::Edition;
 use crate::error::{Error, Result};
 use crate::filter;
 use crate::i18n::{self, Text};
+use crate::locks::ProcessLock;
 use crate::log::Logger;
-use crate::model::{ApplyTo, Filter, Job, LogLevel, Profile};
+use crate::model::{AppSettings, ApplyTo, Filter, Job, LogLevel, Profile};
 use crate::plan::{Action, Item, ItemStatus, Progress, Question, SideState};
+use crate::queue::Queue;
 use crate::session::{Choice, Goal, Message, Session, State};
+use crate::shadow;
 use crate::storage::{file_name, Entry, Kind};
 use crate::text;
 use crate::transfer::limit::Limiter;
@@ -21,6 +25,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -34,6 +39,8 @@ pub enum Event {
     Attention { job: String, name: String },
     /// The days of the free edition are over, so that no job starts any more.
     FreeOver,
+    /// The program in the background has begun, ended or told something.
+    Background,
 }
 
 type Sink = Box<dyn Fn(Event) + Send + Sync>;
@@ -48,12 +55,30 @@ pub struct Engine {
     /// Nobody can answer questions, so anything that needs a decision stops the job.
     pub headless: bool,
     profile: RwLock<Profile>,
+    /// Jobs that are not in the settings, see `once`.
+    once: RwLock<HashMap<String, Job>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     views: Mutex<HashMap<String, CachedView>>,
     paused: AtomicBool,
     limited: AtomicBool,
     limiter: Arc<Limiter>,
+    pub(crate) queue: Arc<Queue>,
     sink: Sink,
+    /// This program works in the background, see `background`.
+    background: AtomicBool,
+    /// Tells the program in the background that the user wants all jobs to be paused.
+    pause_wanted: Mutex<Option<ProcessLock>>,
+    /// Removes what a killed program has left behind.
+    cleaning: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for Engine {
+    /// The command line often ends sooner than that.
+    fn drop(&mut self) {
+        if let Some(c) = self.cleaning.lock().take() {
+            let _ = c.join();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -149,20 +174,28 @@ impl Engine {
         let log = Logger::new(dir.log(), &profile.settings);
         let limiter = Arc::new(Limiter::default());
         limiter.configure(&profile.settings.transfers.limit);
+        let queue = Arc::new(Queue::default());
+        queue.configure(profile.settings.transfers.queue);
         for n in notes {
             log.add(LogLevel::Warning, n);
         }
+        let cleaning = Mutex::new(shadow::clean_up(dir.locks()));
         Ok(Arc::new(Self {
             db,
             log,
             headless,
             profile: RwLock::new(profile),
+            once: RwLock::default(),
             sessions: Mutex::default(),
             views: Mutex::default(),
             paused: AtomicBool::new(false),
             limited: AtomicBool::new(false),
             limiter,
+            queue,
             sink,
+            background: AtomicBool::new(false),
+            pause_wanted: Mutex::default(),
+            cleaning,
             dir,
         }))
     }
@@ -190,7 +223,28 @@ impl Engine {
     }
 
     pub fn job(&self, id: &str) -> Option<Job> {
-        self.profile.read().jobs.iter().find(|j| j.id == id).cloned()
+        let saved = self.profile.read().jobs.iter().find(|j| j.id == id).cloned();
+        saved.or_else(|| self.once.read().get(id).cloned())
+    }
+
+    /// Make a job known that is not to be saved. What an earlier run of it has recorded about the
+    /// files is of no use: they are simply compared again.
+    pub fn add_once(&self, job: Job) -> Result<()> {
+        self.ensure_idle(&job.id)?;
+        self.db.forget_records(&job.id)?;
+        self.once.write().insert(job.id.clone(), job);
+        Ok(())
+    }
+
+    /// The end of such a job. Only if files are missing, another run has something to continue.
+    pub(crate) fn forget_once(&self, job: &str, complete: bool) -> Result<()> {
+        if !self.once.read().contains_key(job) {
+            return Ok(());
+        }
+        match complete {
+            true => self.db.remove_job(job),
+            false => self.db.forget_records(job),
+        }
     }
 
     /// Change settings. Nothing changes in memory unless saving succeeds.
@@ -199,20 +253,52 @@ impl Engine {
         let mut next = guard.clone();
         let out = change(&mut next)?;
         config::save(&self.dir.settings(), &next)?;
-        self.log.configure(&next.settings);
-        self.limiter.configure(&next.settings.transfers.limit);
-        i18n::set_language(&next.settings.language);
+        self.follow(&next.settings);
         *guard = next;
         drop(guard);
         (self.sink)(Event::Profile);
         Ok(out)
     }
 
+    fn follow(&self, s: &AppSettings) {
+        self.log.configure(s);
+        self.limiter.configure(&s.transfers.limit);
+        self.queue.configure(s.transfers.queue);
+        i18n::set_language(&s.language);
+    }
+
+    /// Use the settings that another program has saved. A job that is running ends as it began.
+    pub(crate) fn reload(&self) -> Result<()> {
+        let (next, notes) = config::load(&self.dir.settings())?;
+        for n in notes {
+            self.log.add(LogLevel::Warning, n);
+        }
+        self.follow(&next.settings);
+        let old = std::mem::replace(&mut *self.profile.write(), next.clone());
+        // Results of a job that is different now, or gone.
+        for j in old.jobs.iter().filter(|j| !next.jobs.contains(j)) {
+            self.session(&j.id).clear();
+        }
+        (self.sink)(Event::Profile);
+        Ok(())
+    }
+
     fn ensure_idle(&self, id: &str) -> Result<()> {
-        if self.sessions.lock().get(id).is_some_and(|s| s.state().is_active()) {
+        if self.sessions.lock().get(id).is_some_and(|s| s.state().is_active()) || self.is_elsewhere(id) {
             return Err(Error::other(text!("error.stop_first")));
         }
         Ok(())
+    }
+
+    /// Another program is running this job. This one lets go of it a moment after the end.
+    fn is_elsewhere(&self, id: &str) -> bool {
+        let locks = self.dir.locks();
+        (0..20).all(|n| {
+            if n > 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            ProcessLock::is_held(&locks, id)
+        })
     }
 
     /// Add or replace a job. Results of an earlier analysis are discarded. Filters that are
@@ -358,6 +444,20 @@ impl Engine {
         (self.sink)(Event::FreeOver);
     }
 
+    /// From now on, this program works in the background.
+    pub(crate) fn work_in_background(&self) {
+        self.background.store(true, Relaxed);
+        self.log.work_in_background();
+    }
+
+    pub fn is_background(&self) -> bool {
+        self.background.load(Relaxed)
+    }
+
+    pub(crate) fn background_changed(&self) {
+        (self.sink)(Event::Background);
+    }
+
     pub fn session(&self, job: &str) -> Arc<Session> {
         self.sessions.lock().entry(job.to_string()).or_insert_with(|| Arc::new(Session::new(job))).clone()
     }
@@ -374,27 +474,40 @@ impl Engine {
     }
 
     fn begin(self: &Arc<Self>, job: &str, goal: Goal, automatic: bool, careful: bool) -> Result<JoinHandle<bool>> {
-        if self.job(job).is_none() {
-            return Err(Error::other(text!("error.job_gone")));
-        }
+        let name = self.job(job).ok_or_else(|| Error::other(text!("error.job_gone")))?.name;
         // What is running already may finish, so that nothing is left half done.
         self.edition().check()?;
         if self.paused.load(Relaxed) {
             return Err(Error::other(text!("error.paused")));
         }
         let s = self.session(job);
-        if automatic && if careful { s.is_being_decided() } else { s.is_under_review() } {
+        if automatic && self.is_reviewed(job, careful) {
             return Err(Error::other(text!("error.under_review")));
         }
         if !automatic && goal == Goal::Synchronize && s.state() == State::Analyzed && s.open_messages() > 0 {
             return Err(Error::other(text!("error.answer_first")));
         }
+        // On the command line, such a job counts as failed, so that the others go on.
+        let refuse = !self.headless || self.is_background();
+        if refuse && !s.state().is_active() && self.is_elsewhere(job) {
+            return Err(Error::other(text!("error.in_progress")));
+        }
         if !s.begin(goal, automatic, careful, &self.limiter) {
             return Err(Error::other(text!("error.in_progress")));
         }
+        // Here and not in the thread, so that jobs get in line in the order of their start.
+        let turn = s.get_in_line(&self.queue, &name);
         self.changed(job);
         let eng = self.clone();
-        Ok(std::thread::spawn(move || s.run(&eng, goal)))
+        Ok(std::thread::spawn(move || s.run(&eng, goal, turn)))
+    }
+
+    /// The user is looking at the plan of a job, or has changed it if `decided`, so that no
+    /// automatic run may take its place. Also if this is in the window and the job runs elsewhere.
+    pub(crate) fn is_reviewed(&self, job: &str, decided: bool) -> bool {
+        let s = self.session(job);
+        let here = if decided { s.is_being_decided() } else { s.is_under_review() };
+        here || background::is_reviewed(self, job, decided)
     }
 
     /// Stop a running job, or clear the results of a finished one.
@@ -418,6 +531,14 @@ impl Engine {
 
     pub fn pause_all(&self, on: bool) {
         self.paused.store(on, Relaxed);
+        if !self.headless {
+            let mut wanted = self.pause_wanted.lock();
+            if on && wanted.is_none() {
+                *wanted = ProcessLock::acquire(&self.dir.locks(), background::PAUSED).ok();
+            } else if !on {
+                *wanted = None;
+            }
+        }
         self.log.add(LogLevel::Brief, if on { text!("log.all_paused") } else { text!("log.all_resumed") });
         let all: Vec<_> = self.sessions.lock().values().cloned().collect();
         for s in all {

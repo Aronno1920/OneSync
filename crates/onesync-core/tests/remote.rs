@@ -6,9 +6,10 @@ mod servers;
 use onesync_core::config::DataDir;
 use onesync_core::db::Db;
 use onesync_core::direct::server::{Offer, Server};
-use onesync_core::engine::Engine;
+use onesync_core::engine::{Engine, ViewKey};
 use onesync_core::error::{Error, Result};
 use onesync_core::model::*;
+use onesync_core::plan::Action;
 use onesync_core::session::Goal;
 use onesync_core::storage::local::LocalStorage;
 use onesync_core::storage::{self, Control, Entry, Kind, SharedStorage, Storage, TEMP_SUFFIX};
@@ -294,6 +295,12 @@ fn synchronizes(location: Location) {
     }
     kept.sort();
     assert_eq!(kept, ["a.txt", "c.txt"], "versions of what the job has changed there");
+
+    // Reading everything there finds nothing wrong.
+    assert!(eng.start(&id, Goal::Check, false).unwrap().join().unwrap());
+    let messages = eng.overview(&id).messages.into_iter().map(|m| m.text.to_string()).collect::<Vec<_>>();
+    assert_eq!(messages, ["3 files checked, no difference found"]);
+    assert_eq!(eng.db.sums(&id).unwrap().len(), 3);
 }
 
 #[test]
@@ -405,6 +412,52 @@ fn direct_transfer() {
 }
 
 /// Safety rules: nobody gets in without the access code, and nobody gets out of the folder.
+/// The other computer takes over the parts of a large file that have not changed. If the file is
+/// damaged there, that must not include the damaged part. Verifying copies would notice it, but
+/// that can be switched off.
+#[test]
+fn damage_on_another_computer_is_found_and_repaired() {
+    for verify in [true, false] {
+        damage_there(verify);
+    }
+}
+
+fn damage_there(verify: bool) {
+    let d = Direct::start(false);
+    let (here, tmp) = (Here::new(), tempfile::tempdir().unwrap());
+    let good = data((20 << 20) + 5);
+    here.put("large", &good, 1_650_000_000);
+    here.put("small", b"small", 1_650_000_000);
+    let eng = Engine::open(DataDir::locate(Some(tmp.path().into())).unwrap(), false, Box::new(|_| {})).unwrap();
+    let mut job = Job { name: "Test".into(), ..Default::default() };
+    let folder = Location::Folder { path: here.dir.path().to_str().unwrap().into(), login: String::new(), password: String::new() };
+    job.roots = [folder, d.at("")].map(|location| Root { location, ..Default::default() }).into();
+    job.handling.substantial_difference.manual = OnWarning::Ignore;
+    job.rules.verify = verify;
+    let id = job.id.clone();
+    eng.save_job(job).unwrap();
+    let run = |goal| eng.start(&id, goal, false).unwrap().join().unwrap();
+    assert!(run(Goal::Synchronize) && run(Goal::Check));
+
+    let there = d.dir.path().join("offered").join("large");
+    let time = std::fs::metadata(&there).unwrap().modified().unwrap();
+    let mut bad = good.clone();
+    bad[9 << 20] ^= 1;
+    std::fs::write(&there, &bad).unwrap();
+    std::fs::File::options().write(true).open(&there).unwrap().set_modified(time).unwrap();
+    assert!(!run(Goal::Check));
+    let rows = eng.page(&id, &ViewKey { collection: "questionable".into(), ..Default::default() }, 0, 10).rows;
+    assert_eq!(rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["large"]);
+    let note = rows[0].note.as_ref().unwrap().to_string();
+    assert!(note.contains(&open(&d.at("")).display()), "{note}");
+    assert!(std::fs::read(&there).unwrap() == bad, "it only reports");
+
+    eng.choose(&id, &[rows[0].index], Action::CopyFrom(0)).unwrap();
+    assert!(run(Goal::Synchronize));
+    assert!(std::fs::read(&there).unwrap() == good, "repaired, verify: {verify}");
+    assert!(run(Goal::Check));
+}
+
 #[test]
 fn direct_transfer_stays_within_its_limits() {
     let d = Direct::start(false);
@@ -728,6 +781,34 @@ fn unchanged_parts_are_not_sent_again() {
         assert!(some >= SIZE, "{}: {some}", st.display());
         assert!(everything(&*st)["big"].as_ref() == Some(&now), "{}", st.display());
     }
+}
+
+/// The same for a job, from the first synchronization to the next.
+#[test]
+fn jobs_send_only_what_has_changed() {
+    let objects = S3::start(Conditions::Heeded);
+    let received = || objects.state.lock().unwrap().received;
+    let (here, tmp) = (Here::new(), tempfile::tempdir().unwrap());
+    let eng = Engine::open(DataDir::locate(Some(tmp.path().into())).unwrap(), false, Box::new(|_| {})).unwrap();
+    let mut job = Job { name: "Test".into(), ..Default::default() };
+    let folder = Location::Folder { path: here.dir.path().to_str().unwrap().into(), login: String::new(), password: String::new() };
+    job.roots = [folder, s3(objects.port, "x")].map(|location| Root { location, ..Default::default() }).into();
+    let id = job.id.clone();
+    eng.save_job(job).unwrap();
+    let mut now = data((40 << 20) + 5);
+    // Returns how much went over the line.
+    let sync = |now: &[u8], time| {
+        here.put("big", now, time);
+        let before = received();
+        assert!(eng.start(&id, Goal::Synchronize, false).unwrap().join().unwrap());
+        assert!(everything(&*open(&s3(objects.port, "x")))["big"].as_deref() == Some(now));
+        received() - before
+    };
+    let all = sync(&now, 1_650_000_000);
+    assert!(all >= now.len(), "{all}");
+    now[(8 << 20) + 5] ^= 1;
+    let some = sync(&now, 1_650_000_010);
+    assert!((4 << 20..18 << 20).contains(&some), "{some} of {all}");
 }
 
 /// Safety rule: a file that changes while it is being read is not taken for a complete one.

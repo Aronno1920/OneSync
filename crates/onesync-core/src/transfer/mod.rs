@@ -18,6 +18,7 @@ pub mod native;
 pub mod parts;
 pub mod retry;
 pub mod select;
+pub mod sum;
 
 use crate::error::{Error, Result};
 use crate::storage::{self, checksum_of, ensure_unchanged, file_name, join, parent, Control, Entry, Kind, Storage, Tap, Unfinished};
@@ -29,6 +30,7 @@ use parts::{Buffer, Ends, Journal, Layout, NoJournal, Old, PartReader, PartWrite
 use select::{Choice, Method, Route};
 use std::io::{self, Read};
 use std::path::PathBuf;
+use sum::Sum;
 
 /// The way from one place to another.
 #[derive(Clone, Copy)]
@@ -97,6 +99,8 @@ pub struct Staged<'a> {
     seen: Option<Entry>,
     /// Size and checksums of the parts, to be remembered.
     parts: Option<(u64, Vec<Hash>)>,
+    /// Checksum of the original, if it is known anyway.
+    sum: Option<Sum>,
 }
 
 enum Form {
@@ -134,6 +138,12 @@ impl Drop for Staged<'_> {
         drop(form);
         // Nobody can do more about it than to try. The next run looks for leftovers.
         let _ = self.dst.discard(&self.temp, &token);
+    }
+}
+
+impl Staged<'_> {
+    pub fn sum(&self) -> Option<Sum> {
+        self.sum
     }
 }
 
@@ -183,7 +193,7 @@ impl<'a> Mover<'a> {
 
     fn staged(&self, o: &Order, form: Form, temp: String) -> Staged<'a> {
         let (dst, ctl) = (self.dst, self.ctl);
-        Staged { dst, ctl, form, temp, name: o.from.into(), hash: None, counted: 0, keeper: None, keep: false, seen: None, parts: None }
+        Staged { dst, ctl, form, temp, name: o.from.into(), hash: None, counted: 0, keeper: None, keep: false, seen: None, parts: None, sum: None }
     }
 
     /// Temporary files are next to their destination: moving a file from one folder to another
@@ -217,6 +227,7 @@ impl<'a> Mover<'a> {
         let Some(w) = native::copy_whole(&a, &z, &o.expected.into(), &mut b.whole, self.ctl)? else { return Ok(None) };
         let mut s = self.staged(o, Form::Open(w), temp);
         s.hash = self.route.verify.then(|| blake3::hash(&b.whole));
+        s.sum = s.hash.map(Sum::whole);
         s.counted = o.expected.size;
         self.ctl.pace(s.counted)?;
         Ok(Some(s))
@@ -229,6 +240,7 @@ impl<'a> Mover<'a> {
         s.counted = native::copy_system(&a, &z, c.unbuffered, self.ctl)?;
         if self.route.verify {
             s.hash = Some(checksum_of(self.src, o.from, Some(o.expected), self.ctl)?);
+            s.sum = s.hash.map(Sum::whole);
         }
         ensure_unchanged(self.src, o.from, Some(o.expected))?;
         self.reopen(&mut s, o)?;
@@ -327,7 +339,10 @@ impl<'a> Mover<'a> {
         }
         .run(known);
         match done {
-            Ok(hashes) => s.parts = Some((layout.part, hashes)),
+            Ok(hashes) => {
+                s.sum = Some(Sum::of_parts(layout.part, &hashes));
+                s.parts = Some((layout.part, hashes));
+            }
             Err(e) => {
                 // What was taken from another version, or was not stored correctly, is no help.
                 s.keep &= !matches!(e, Error::Stale(_) | Error::Other(_));
@@ -413,6 +428,7 @@ impl<'a> Mover<'a> {
             return Ok(s);
         }
         s.hash = data.hash();
+        s.sum = s.hash.map(Sum::whole);
         if self.dst.local_path(&s.temp).is_some() {
             self.reopen(&mut s, o)?;
         } else if let Some(h) = s.hash.take() {

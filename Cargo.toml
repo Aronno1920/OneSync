@@ -4,7 +4,7 @@ members = ["crates/onesync-core", "crates/onesync-app", "crates/onesync-cli", "c
 exclude = [".toolchain"]
 
 [workspace.package]
-version = "1.3.3"
+version = "1.4.0"
 authors = ["bdSpark"]
 edition = "2021"
 license = "MIT OR Apache-2.0"

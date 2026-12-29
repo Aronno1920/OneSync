@@ -1,6 +1,8 @@
 //! One job at work: analyze, review, synchronize.
 
 use crate::actions;
+use crate::background::Borrowed;
+use crate::check::{self, Checker, Verdict};
 use crate::db::RunRecord;
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -8,14 +10,19 @@ use crate::exec::{Counters, Executor, Host, OnFailure, Written};
 use crate::filter::FilterSet;
 use crate::i18n::{Long, Text};
 use crate::locks;
-use crate::model::{ErrorClass, Job, KeepIn, LogLevel, OnError, OnWarning, WarningClass};
+use crate::once;
+use crate::model::{ErrorClass, Job, KeepIn, Location, LogLevel, OnError, OnWarning, WarningClass};
 use crate::plan::{self, Action, Item, ItemStatus, Plan, Progress, Question, Rules, SideState};
+use crate::queue::{self, Queue, Rest, Turn};
 use crate::scan::{self, Scan};
 use crate::storage::{self, checksum, Caps, Control, Entry, Kind, SharedStorage, Storage};
 use crate::text;
 use crate::transfer::checkpoint::{version_of, Partial};
+use crate::transfer::facts::Machine;
 use crate::transfer::limit::Limiter;
 use crate::transfer::retry;
+use crate::transfer::select::Route;
+use crate::transfer::sum::Sum;
 use crate::versioning::Reason;
 use crate::watch::system::is_being_written;
 use chrono::{DateTime, Local};
@@ -30,19 +37,23 @@ use std::time::{Duration, Instant};
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Idle,
+    /// Another job uses the same disk. It goes on by itself, see `queue`.
+    Queued,
     Analyzing,
     /// Plan ready for review.
     Analyzed,
     /// Like `Analyzed`, but synchronization follows once all questions are answered.
     Waiting,
     Synchronizing,
+    /// Reading files to compare their contents.
+    Checking,
     Finished,
     Failed,
 }
 
 impl State {
     pub fn is_active(self) -> bool {
-        matches!(self, State::Analyzing | State::Waiting | State::Synchronizing)
+        matches!(self, State::Queued | State::Analyzing | State::Waiting | State::Synchronizing | State::Checking)
     }
 }
 
@@ -50,6 +61,37 @@ impl State {
 pub enum Goal {
     Analyze,
     Synchronize,
+    /// Analyze, and then read the files that count as the same. Changes nothing.
+    Check,
+}
+
+/// What a run has come to.
+enum Outcome {
+    Analyzed,
+    Checked(Checked),
+    Synchronized,
+}
+
+/// Files whose contents are not as they should be, or not known.
+#[derive(Default)]
+struct Checked {
+    files: u64,
+    different: u64,
+    unread: u64,
+    first_problem: Option<Error>,
+}
+
+impl Checked {
+    fn is_good(&self) -> bool {
+        self.different + self.unread == 0
+    }
+    fn summary(&self) -> Text {
+        match self {
+            c if c.different > 0 => text!("run.contents", n = c.different),
+            c if c.unread > 0 => text!("run.unchecked", n = c.unread),
+            c => text!("run.checked", n = c.files),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +185,8 @@ pub struct Session {
     first_error_reported: Mutex<bool>,
     /// Messages whose answer applies to all later errors of the same class.
     for_all_requests: Mutex<HashSet<u64>>,
+    /// How many things the job waits for that have nothing to do with its disks.
+    resting: Arc<AtomicUsize>,
 }
 
 /// How long an open plan holds back automatic runs after the last interaction.
@@ -196,6 +240,7 @@ impl Session {
             asking: Mutex::new(()),
             first_error_reported: Mutex::new(false),
             for_all_requests: Mutex::default(),
+            resting: Arc::default(),
         }
     }
 
@@ -232,7 +277,7 @@ impl Session {
             return false;
         }
         // Automatic runs never carry out a plan that somebody left on the screen.
-        let fresh = goal == Goal::Analyze || automatic || *state != State::Analyzed;
+        let fresh = goal != Goal::Synchronize || automatic || *state != State::Analyzed;
         *state = if fresh { State::Analyzing } else { State::Synchronizing };
         *self.automatic.lock() = automatic;
         self.careful.store(careful, Relaxed);
@@ -357,6 +402,7 @@ impl Session {
 
     /// Block until a message is answered or the run is stopped.
     fn wait_answer(&self, id: u64) -> Result<Choice> {
+        let _others_may_go_on = self.rest();
         let ctl = self.control();
         let mut all = self.messages.lock();
         loop {
@@ -372,11 +418,42 @@ impl Session {
         }
     }
 
+    // ------------------------------------------------------------ turns
+
+    pub(crate) fn get_in_line(&self, queue: &Arc<Queue>, name: &str) -> Turn {
+        queue.enter(name, &self.control(), &self.resting)
+    }
+
+    /// Wait until no other job uses the disks of this one.
+    fn take_turn(&self, eng: &Engine, job: &Job, turn: &Turn) -> Result<()> {
+        let next = self.state();
+        let mut told = false;
+        let result = turn.wait(disks(job), |other| {
+            let why = text!("activity.queued", name = other);
+            *self.activity.lock() = why.clone();
+            *self.state.lock() = State::Queued;
+            if !std::mem::replace(&mut told, true) {
+                eng.log.job(LogLevel::Brief, &job.name, why);
+            }
+            eng.changed(&self.job_id);
+        });
+        if told {
+            *self.activity.lock() = Text::default();
+            *self.state.lock() = next;
+            eng.changed(&self.job_id);
+        }
+        result
+    }
+
+    /// Other jobs may use the disks as long as this exists and no file is being copied.
+    fn rest(&self) -> Rest<'_> {
+        queue::rest(&self.resting)
+    }
+
     // ------------------------------------------------------------ run
 
     /// Execute on the calling thread. Returns whether everything succeeded.
-    pub(crate) fn run(&self, eng: &Engine, goal: Goal) -> bool {
-        let started = Local::now();
+    pub(crate) fn run(&self, eng: &Engine, goal: Goal, turn: Turn) -> bool {
         let automatic = self.is_automatic();
         let Some(job) = eng.job(&self.job_id) else {
             *self.state.lock() = State::Failed;
@@ -391,15 +468,20 @@ impl Session {
                 return false;
             }
         };
-        let result = self.run_inner(eng, &job, goal, started);
+        let ready = self.take_turn(eng, &job, &turn);
+        // Not before, because paths may contain the date, and the history shows how long it took.
+        let started = Local::now();
+        let result = ready.and_then(|()| self.run_inner(eng, &job, goal, started, turn));
         *self.activity.lock() = Text::default();
         *self.sync_started.lock() = None;
 
         let failed = self.counters.read().failed.load(Relaxed);
         let (state, success) = match &result {
-            Ok(false) => (State::Analyzed, true),
-            Ok(true) if failed == 0 => (State::Finished, true),
-            Ok(true) => (State::Finished, false),
+            Ok(Outcome::Analyzed) => (State::Analyzed, true),
+            // Without a window, nobody will look at the plan. It must not hold back other runs.
+            Ok(Outcome::Checked(c)) => (if eng.headless { State::Finished } else { State::Analyzed }, c.is_good()),
+            Ok(Outcome::Synchronized) if failed == 0 => (State::Finished, true),
+            Ok(Outcome::Synchronized) => (State::Finished, false),
             Err(Error::Cancelled) => (State::Idle, false),
             Err(e) => {
                 self.report_first_error(eng, &job, &e.text());
@@ -414,7 +496,7 @@ impl Session {
             Ok(_) | Err(Error::Cancelled) => End::Failed { passing: trouble.unwrap_or(false) },
             Err(e) => End::Failed { passing: may_pass(e) },
         };
-        if result.as_ref().is_ok_and(|synced| !synced) {
+        if matches!(result, Ok(Outcome::Analyzed)) {
             self.finish(eng, state);
             return success;
         }
@@ -432,24 +514,33 @@ impl Session {
                 .filter_map(|i| i.sides.iter().filter_map(|s| s.entry.as_ref()).map(|e| e.size).max())
                 .sum()
         });
-        let undecided = self.prepared.read().as_ref().map_or(0, |p| p.plan.undecided());
+        // Nothing is copied, and what was processed is what was read.
+        let checked = goal == Goal::Check;
+        let (processed, copied) = if checked { (c.files_done.load(Relaxed), 0) } else { (processed, copied) };
+        let (bytes_processed, bytes) = if checked { (bytes, 0) } else { (bytes_processed, bytes) };
+        let undecided = self.prepared.read().as_ref().map_or(0, |p| if checked { 0 } else { p.plan.undecided() });
         let later = self.later.lock().len();
         let summary = match &result {
             Err(e) => e.text(),
+            Ok(Outcome::Checked(c)) => c.summary(),
             Ok(_) if failed > 0 => text!("run.problems", n = failed),
             Ok(_) if undecided > 0 => text!("run.unresolved", n = undecided),
             Ok(_) if later > 0 => text!("run.later", n = later),
             Ok(_) => text!("run.success"),
         };
         let finished = Local::now();
-        let line = text!(
-            "log.finished",
-            job = job.name.as_str(),
-            processed = Long(processed),
-            copied = Long(copied),
-            bytes_processed = Long(bytes_processed),
-            bytes = Long(bytes),
-        );
+        let line = if checked {
+            text!("log.check_finished", job = job.name.as_str(), files = Long(processed), bytes = Long(bytes_processed))
+        } else {
+            text!(
+                "log.finished",
+                job = job.name.as_str(),
+                processed = Long(processed),
+                copied = Long(copied),
+                bytes_processed = Long(bytes_processed),
+                bytes = Long(bytes),
+            )
+        };
         if success && undecided == 0 && later == 0 {
             eng.log.add(LogLevel::Brief, line);
         } else {
@@ -462,6 +553,7 @@ impl Session {
             started: started.timestamp(),
             finished: finished.timestamp(),
             automatic,
+            checked,
             success,
             summary: summary.clone(),
             files_processed: processed,
@@ -469,8 +561,16 @@ impl Session {
             bytes_processed,
             bytes_copied: bytes,
         };
-        if let Err(e) = eng.db.add_run(&run) {
+        if let Err(e) = eng.db.add_run(&run).and_then(|()| eng.forget_once(&job.id, success)) {
             eng.log.add(LogLevel::Warning, e);
+        }
+        if checked {
+            if !success {
+                self.report_first_error(eng, &job, &summary);
+            }
+            self.finish(eng, state);
+            eng.finished(&job, automatic, success, summary);
+            return success;
         }
         let mut vars = self.variables(eng, &job, started, if success { None } else { Some(&summary) });
         let f = "%Y-%m-%d %H:%M:%S";
@@ -503,8 +603,7 @@ impl Session {
         eng.changed(&self.job_id);
     }
 
-    /// `Ok(true)` after synchronization, `Ok(false)` after analysis only.
-    fn run_inner(&self, eng: &Engine, job: &Job, goal: Goal, started: DateTime<Local>) -> Result<bool> {
+    fn run_inner(&self, eng: &Engine, job: &Job, goal: Goal, started: DateTime<Local>, mut turn: Turn) -> Result<Outcome> {
         if self.state() == State::Analyzing {
             let vars = self.variables(eng, job, started, None);
             self.custom_action(eng, job, |a| &a.before, &vars);
@@ -513,15 +612,24 @@ impl Session {
             eng.log.add(LogLevel::Brief, text!("log.analysis_finished", job = job.name.as_str()));
             *self.prepared.write() = Some(prepared);
             self.touch();
-            self.raise_warnings(eng, job)?;
+            if goal == Goal::Check {
+                let found = self.check_contents(eng, job)?;
+                if !eng.headless {
+                    // The plan stays on the screen, and somebody may carry it out.
+                    self.raise_warnings(eng, job, goal)?;
+                }
+                return Ok(Outcome::Checked(found));
+            }
+            self.raise_warnings(eng, job, goal)?;
             self.control().check()?;
             eng.changed(&self.job_id);
             if goal == Goal::Analyze {
-                return Ok(false);
+                return Ok(Outcome::Analyzed);
             }
             // Give the user the chance to answer, then continue without another click.
             let open: Vec<u64> = self.messages.lock().iter().filter(|m| m.is_open()).map(|m| m.id).collect();
-            if !open.is_empty() {
+            let asked = !open.is_empty();
+            if asked {
                 *self.state.lock() = State::Waiting;
                 eng.changed(&self.job_id);
                 eng.attention(job);
@@ -532,13 +640,19 @@ impl Session {
                 }
             }
             *self.state.lock() = State::Synchronizing;
+            if asked {
+                // Another job may have started meanwhile.
+                turn = self.get_in_line(&eng.queue, &job.name);
+                self.take_turn(eng, job, &turn)?;
+            }
         }
         eng.log.add(LogLevel::Brief, text!("log.sync_started", job = job.name.as_str()));
         *self.sync_started.lock() = Some(Instant::now());
         eng.changed(&self.job_id);
         let result = self.synchronize(eng);
+        drop(turn);
         eng.log.add(LogLevel::Brief, text!("log.sync_finished", job = job.name.as_str()));
-        result.map(|()| true)
+        result.map(|()| Outcome::Synchronized)
     }
 
     // ------------------------------------------------------------ analysis
@@ -603,6 +717,7 @@ impl Session {
         let caps: Vec<Caps> = roots.iter().map(|r| r.caps()).collect();
         let fold = caps.iter().any(|c| c.case_insensitive);
         let filters = FilterSet::new(&job.include, &job.exclude);
+        let open_files = eng.db.open_files(&job.id)?;
         let seen: Vec<AtomicUsize> = roots.iter().map(|_| AtomicUsize::new(0)).collect();
         let mut scans: Vec<Scan> = std::thread::scope(|scope| {
             let handles: Vec<_> = roots
@@ -610,17 +725,19 @@ impl Session {
                 .enumerate()
                 .map(|(i, st)| {
                     let (ctl, filters, seen, missing) = (&ctl, &filters, &seen, missing_roots.contains(&i));
+                    let open = open_files.iter().filter(move |(root, _)| *root == job.roots[i].id).map(|(_, key)| key);
                     scope.spawn(move || {
                         if missing {
                             return Ok(Scan::default());
                         }
-                        let scan = self.persist(eng, job, || {
+                        let mut scan = self.persist(eng, job, || {
                             scan::scan(&**st, filters, fold, ctl, &|dir, n| {
                                 seen[i].store(n, Relaxed);
                                 self.scanned.store(seen.iter().map(|s| s.load(Relaxed)).sum(), Relaxed);
                                 *self.activity.lock() = text!("activity.reading", place = st.display(), folder = dir);
                             })
                         })?;
+                        scan::look_again(&**st, &mut scan, open);
                         eng.log.add(LogLevel::Brief, text!("log.metadata", place = st.display()));
                         Ok(scan)
                     })
@@ -787,7 +904,117 @@ impl Session {
         }
     }
 
-    fn raise_warnings(&self, eng: &Engine, job: &Job) -> Result<()> {
+    /// Read all files that count as the same, and mark those whose contents are not.
+    fn check_contents(&self, eng: &Engine, job: &Job) -> Result<Checked> {
+        let ctl = self.control();
+        let known = eng.db.sums(&job.id)?;
+        // The files with their positions in the plan, their keys and the versions on record.
+        let (mut files, mut which) = (Vec::new(), Vec::new());
+        let roots = {
+            let guard = self.prepared.read();
+            let p = guard.as_ref().ok_or_else(|| Error::other(text!("error.analyze_first")))?;
+            let same = |i: &Item| i.kind == Kind::File && i.status != ItemStatus::Excluded && i.in_sync();
+            for (n, i) in p.plan.items.iter().enumerate().filter(|(_, i)| same(i)) {
+                let sides = i.sides.iter().map(|s| s.rel.clone().zip(s.entry.clone())).collect::<Option<Vec<_>>>();
+                let Some(sides) = sides else { continue };
+                let version = i.recorded();
+                let known = known.get(&i.key).filter(|(v, _)| Some(*v) == version).map(|(_, sum)| *sum);
+                files.push(check::File { sides, known });
+                which.push((n, i.key.clone(), version));
+            }
+            p.roots.clone()
+        };
+        eng.log.add(LogLevel::Brief, text!("log.check_started", job = job.name.as_str()));
+        *self.state.lock() = State::Checking;
+        eng.changed(&self.job_id);
+
+        let mark = |n: usize, change: &dyn Fn(&mut Item)| {
+            if let Some(p) = self.prepared.write().as_mut() {
+                change(&mut p.plan.items[n]);
+            }
+            self.touch();
+        };
+        let found = Mutex::new(Checked::default());
+        let sums: Mutex<Vec<(String, i64, Sum)>> = Mutex::default();
+        let save = |all: Vec<(String, i64, Sum)>| {
+            if let Err(e) = eng.db.save_sums(&job.id, &all) {
+                eng.log.add(LogLevel::Warning, e);
+            }
+        };
+        let begins = |f: usize| *self.activity.lock() = text!("activity.checking", path = files[f].sides[0].0.as_str());
+        let ends = |f: usize, verdict: Verdict| {
+            let (n, key, version) = &which[f];
+            let mut now = found.lock();
+            now.files += !matches!(verdict, Verdict::Moved | Verdict::Unread(..)) as u64;
+            match verdict {
+                Verdict::Same(sum) => {
+                    drop(now);
+                    if let Some(v) = version.filter(|_| files[f].known != Some(sum)) {
+                        let mut some = sums.lock();
+                        some.push((key.clone(), v, sum));
+                        if some.len() >= 2000 {
+                            save(std::mem::take(&mut *some));
+                        }
+                    }
+                }
+                Verdict::Different { groups, changed, error } => {
+                    now.different += 1;
+                    drop(now);
+                    // Taking parts over from a damaged version would keep the damage.
+                    let _ = eng.db.forget_parts(&job.id, key);
+                    let where_ = changed.iter().map(|i| Text::Plain(roots[*i].display())).reduce(|a, b| text!("warning.list", a = a, b = b));
+                    let note = match (where_, error) {
+                        (Some(places), Some(e)) => text!("note.contents_unreadable", places = places, error = e),
+                        (Some(places), None) => text!("note.contents_changed", places = places),
+                        (None, _) => text!("note.contents_differ"),
+                    };
+                    let path = std::path::MAIN_SEPARATOR_STR;
+                    let path = format!("{path}{}", files[f].sides[0].0.replace('/', path));
+                    eng.log.job(LogLevel::Error, &job.name, text!("log.item", path = path, text = note.clone()));
+                    mark(*n, &|i| i.found_different(&groups, note.clone()));
+                    eng.changed(&self.job_id);
+                }
+                Verdict::Unread(_, e) => {
+                    now.unread += 1;
+                    now.first_problem.get_or_insert(e.clone());
+                    drop(now);
+                    eng.log.job(LogLevel::Warning, &job.name, e.text());
+                    mark(*n, &|i| i.note = Some(e.text()));
+                }
+                // The next synchronization looks after it.
+                Verdict::Moved => {}
+            }
+        };
+        let (machine, wish) = (Machine::now(), eng.profile().settings.transfers);
+        let route = |r: &SharedStorage| Route { from: r.place(), to: r.place(), machine, wish: wish.clone(), verify: false };
+        let counters = self.counters.read().clone();
+        let checker = Checker { roots: &roots, ctl: &ctl, counters: &counters, routes: roots.iter().map(route).collect() };
+        let result = checker.run(&files, &begins, &ends);
+        save(sums.into_inner());
+        let found = found.into_inner();
+        // What was found before somebody has stopped it is still true.
+        result.or_else(|e| if found.different > 0 { Ok(()) } else { Err(e) })?;
+        if found.files + found.unread < files.len() as u64 && !ctl.is_cancelled() {
+            // Without the folder, everything in it looks as if it had been changed.
+            for st in &roots {
+                if !st.root_exists()? {
+                    return Err(Error::DeviceNotFound(text!("error.folder_missing", path = st.display())));
+                }
+            }
+        }
+        if found.different > 0 {
+            self.post(LogLevel::Error, text!("warning.contents", n = found.different), Some("questionable"), vec![], None);
+        }
+        if let Some(e) = &found.first_problem {
+            self.post(LogLevel::Warning, text!("warning.unchecked", n = found.unread, error = e), None, vec![], None);
+        }
+        if found.is_good() {
+            self.post(LogLevel::Brief, found.summary(), None, vec![], None);
+        }
+        Ok(found)
+    }
+
+    fn raise_warnings(&self, eng: &Engine, job: &Job, goal: Goal) -> Result<()> {
         let found = {
             let guard = self.prepared.read();
             let Some(p) = guard.as_ref() else { return Ok(()) };
@@ -795,11 +1022,12 @@ impl Session {
         };
         for (class, text, collection) in found {
             match job.handling.warning(class, self.is_automatic()) {
-                OnWarning::Stop => return Err(Error::other(text!("error.warning", text = text))),
+                // Checking files is of use in any case. The question comes before synchronizing.
+                OnWarning::Stop if goal != Goal::Check => return Err(Error::other(text!("error.warning", text = text))),
                 OnWarning::Alert if eng.headless => {
                     return Err(Error::other(text!("error.needs_decision", text = text)));
                 }
-                OnWarning::Alert => {
+                OnWarning::Alert | OnWarning::Stop => {
                     eng.log.job(LogLevel::Warning, &job.name, text.clone());
                     let mut choices = vec![Choice::Proceed, Choice::Exclude, Choice::Stop];
                     if class == WarningClass::SubstantialDifference {
@@ -892,6 +1120,7 @@ impl Session {
         }
         let _locks = if job.handling.use_locks {
             *self.activity.lock() = text!("activity.waiting_for_lock");
+            let _others_may_go_on = self.rest();
             Some(self.persist(eng, &job, || {
                 locks::FolderLocks::acquire(&roots, job.handling.lock_check_sec, job.handling.lock_max_sec, &ctl)
             })?)
@@ -903,6 +1132,9 @@ impl Session {
         if job.rules.files > 0 {
             transfers.files = job.rules.files;
         }
+        // As long as somebody works with a file, it changes all the time. A run that reacts to
+        // changes waits until it is closed instead of copying it again and again.
+        transfers.shadow &= !self.careful.load(Relaxed);
         let mut partials = eng.db.partials(&job.id)?;
         partials.retain(|p| {
             let useful = transfers.resume && can_continue(p, &job, &items, &rules);
@@ -937,6 +1169,7 @@ impl Session {
             partials,
             started,
             version: eng.db.next_version(&job.id)?,
+            locks: eng.dir.locks(),
         };
         let result = exec.run(&items);
         if result.is_ok() {
@@ -1025,6 +1258,7 @@ impl Session {
                 eng.log.add(LogLevel::Warning, retry);
                 *self.activity.lock() = text!("activity.retry", seconds = wait, text = what);
                 drop(one_at_a_time);
+                let _others_may_go_on = self.rest();
                 let until = Instant::now() + Duration::from_secs(wait);
                 while Instant::now() < until {
                     if ctl.check().is_err() {
@@ -1126,6 +1360,26 @@ impl Session {
     }
 }
 
+/// The disks and file servers that a job uses, as far as they can be found out at once. This says
+/// nothing about whether the folders can be reached; the analysis finds that out.
+fn disks(job: &Job) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in &job.roots {
+        let name = match &r.location {
+            // Looking at a server that is switched off can take very long, and its name is known.
+            Location::Folder { path, .. } if path.starts_with(r"\\") && !path.starts_with(r"\\?\") && !path.starts_with(r"\\.\") => {
+                path.split('\\').nth(2).map(str::to_lowercase)
+            }
+            Location::Folder { .. } | Location::Removable { .. } => {
+                storage::open(&r.location, Local::now()).ok().and_then(|(st, _)| st.place().shared().map(String::from))
+            }
+            _ => None,
+        };
+        out.extend(name.filter(|n| !n.is_empty() && !out.contains(n)));
+    }
+    out
+}
+
 /// Do something with all of these, several at a time if one of the storages is far away.
 fn at_once<T: Sync>(all: &[T], roots: &[SharedStorage], work: impl Fn(&T) + Sync) {
     if all.is_empty() {
@@ -1193,9 +1447,9 @@ impl Host for Running<'_> {
             if note.is_some() {
                 i.note = note;
             }
-            for (root, rel, entry) in written {
-                let side = &mut i.sides[*root];
-                (side.rel, side.entry, side.state) = (Some(rel.clone()), Some(entry.clone()), SideState::Synced);
+            for w in written {
+                let side = &mut i.sides[w.root];
+                (side.rel, side.entry, side.state) = (Some(w.rel.clone()), Some(w.entry.clone()), SideState::Synced);
             }
         }
         self.session.touch();
@@ -1205,6 +1459,9 @@ impl Host for Running<'_> {
     }
     fn detail(&self, text: Text) {
         self.eng.log.job(LogLevel::Verbose, &self.job.name, text);
+    }
+    fn borrow_shadow(&self, volume: &str) -> Result<Option<std::result::Result<Borrowed, Text>>> {
+        Borrowed::ask(self.eng, volume, &self.session.control())
     }
 }
 
@@ -1237,7 +1494,8 @@ fn was_never_synchronized(i: &Item) -> bool {
 fn concerns(i: &Item, class: WarningClass) -> bool {
     i.status != ItemStatus::Excluded
         && match class {
-            WarningClass::Questionable => i.question.is_some(),
+            // A check of the contents reports these itself.
+            WarningClass::Questionable => i.question.is_some_and(|q| q != Question::Contents),
             WarningClass::Deletion | WarningClass::MassDeletion => i.action == Action::DeleteAll,
             WarningClass::Other => i.dest_newer,
             WarningClass::SubstantialDifference => false,
@@ -1263,7 +1521,7 @@ fn find_warnings(p: &Prepared) -> Vec<(WarningClass, Text, &'static str)> {
             Some(Question::ModifiedTwice) => twice += 1,
             Some(Question::ModifiedAndDeleted) => deleted += 1,
             Some(Question::KindMismatch) => kind += 1,
-            None => {}
+            Some(Question::Contents) | None => {}
         }
     }
     let what = [
@@ -1340,20 +1598,25 @@ fn is_abandoned(job: &str, st: &dyn Storage, rel: &str, e: &Entry) -> bool {
     }
 }
 
-/// Roots inside one another would copy files into themselves.
+/// The path without links and short names, also if only a folder above it exists so far.
+fn resolved(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let (above, real) = path.ancestors().find_map(|a| Some((a, std::fs::canonicalize(a).ok()?)))?;
+    Some(real.join(path.strip_prefix(above).ok()?))
+}
+
+/// Roots inside one another would copy files into themselves. A single file cannot do that.
 fn check_overlap(roots: &[SharedStorage], job: &Job) -> Result<()> {
     let norm = |s: &str| {
         let s = s.replace('\\', "/").to_lowercase();
         format!("{}/", s.trim_end_matches('/'))
     };
-    let real = |st: &SharedStorage| match st.local_path("").and_then(|p| std::fs::canonicalize(p).ok()) {
-        Some(p) => norm(p.to_string_lossy().trim_start_matches(r"\\?\")),
-        None => norm(&st.display()),
-    };
+    let on_disk = |p: &std::path::Path| Some(norm(resolved(p)?.to_string_lossy().trim_start_matches(r"\\?\")));
+    let real = |st: &SharedStorage| st.local_path("").and_then(|p| on_disk(&p)).unwrap_or_else(|| norm(&st.display()));
     let paths: Vec<String> = roots.iter().map(real).collect();
     for (i, a) in paths.iter().enumerate() {
         for (j, b) in paths.iter().enumerate() {
-            if i != j && a.starts_with(b.as_str()) {
+            let harmless = a != b && once::is_single_file(job);
+            if i != j && a.starts_with(b.as_str()) && !harmless {
                 let (a, b) = (roots[i].display(), roots[j].display());
                 return Err(Error::other(text!("error.overlap", a = a, b = b)));
             }
@@ -1361,12 +1624,12 @@ fn check_overlap(roots: &[SharedStorage], job: &Job) -> Result<()> {
     }
     for p in [&job.versioning.deleted, &job.versioning.modified] {
         if p.keep == KeepIn::Custom {
-            let folder = norm(&p.folder);
+            let folders = [Some(norm(&p.folder)), on_disk(std::path::Path::new(&p.folder))];
             let displayed = roots.iter().map(|r| norm(&r.display()));
             if p.folder.trim().is_empty() {
                 return Err(Error::other(text!("error.version_folder")));
             }
-            if paths.iter().cloned().chain(displayed).any(|r| folder.starts_with(&r)) {
+            if paths.iter().cloned().chain(displayed).any(|r| folders.iter().flatten().any(|f| f.starts_with(&r))) {
                 return Err(Error::other(text!("error.version_folder_inside")));
             }
         }

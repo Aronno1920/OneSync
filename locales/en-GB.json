@@ -74,6 +74,7 @@
   "page.automatic": "Automatic synchronisation",
   "page.versions.about": "What happens to files that a synchronisation deletes or replaces",
   "general.localization": "Language and localisation",
+  "service.about": "Synchronises folders automatically, even when nobody is logged on",
   "general.explorer_menu": "Show \"Synchronise with OneSync\" in the context menu of folders",
   "interface.theme.about": "Light or dark colours for all windows of OneSync",
   "interface.show_root": "Show the synchronised folder in paths",

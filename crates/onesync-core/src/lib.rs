@@ -4,6 +4,8 @@
 
 pub mod actions;
 pub mod activation;
+pub mod background;
+pub mod check;
 pub mod cli;
 pub mod config;
 pub mod db;
@@ -17,12 +19,16 @@ pub mod i18n;
 pub mod locks;
 pub mod log;
 pub mod model;
+pub mod once;
 pub mod plan;
+pub mod queue;
 pub mod registry;
 pub mod scan;
 pub mod schedule;
 pub mod secret;
+pub mod service;
 pub mod session;
+pub mod shadow;
 pub mod storage;
 pub mod transfer;
 pub mod vars;

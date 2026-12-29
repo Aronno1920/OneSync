@@ -5,6 +5,7 @@ use onesync_core::config::DataDir;
 use onesync_core::engine::{Engine, NeverSync, ViewKey};
 use onesync_core::filter::{try_path, Verdict};
 use onesync_core::model::*;
+use onesync_core::once;
 use onesync_core::plan::Action;
 use onesync_core::session::{Choice, Goal, State};
 use onesync_core::storage::Kind;
@@ -903,7 +904,27 @@ fn overlapping_and_incomplete_jobs_are_refused() {
     r.edit(|j| j.versioning = Versioning::default());
     r.put(0, "f", "1");
     assert!(r.sync(), "a new destination is created");
-    assert!(r.tmp.path().join("fresh/f").exists());
+assert!(r.tmp.path().join("fresh/f").exists());
+}
+
+/// Also if the inner folder does not exist yet and its path leads through a link.
+#[test]
+fn folders_inside_each_other_are_found_behind_links() {
+    let r = Rig::new(|_| {});
+    r.put(0, "f", "1");
+    let link = r.tmp.path().join("link");
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(r.path(0, "")).output().unwrap().status.success());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(r.path(0, ""), &link).unwrap();
+    r.edit(|j| j.roots[1].location = folder(&link.join("new/copy")));
+    assert!(!r.sync());
+    r.edit(|j| {
+        j.roots[1].location = folder(&r.path(1, ""));
+        j.versioning.deleted = VersionPolicy { keep: KeepIn::Custom, folder: link.join("old").to_string_lossy().into(), ..Default::default() };
+    });
+    assert!(!r.sync());
+    assert!(!r.path(0, "new").exists() && !r.path(0, "old").exists() && r.get(1, "f").is_none());
 }
 
 #[test]
@@ -1130,6 +1151,74 @@ mod windows {
         r.assert_same();
     }
 
+    /// Keeps others from even reading the file, and says that it was created two days ago.
+    fn lock(r: &Rig, rel: &str) -> File {
+        use std::os::windows::fs::FileTimesExt;
+        let f = File::options().read(true).write(true).share_mode(0).open(r.path(0, rel)).unwrap();
+        f.set_times(fs::FileTimes::new().set_created(SystemTime::now() - Duration::from_secs(48 * 3600))).unwrap();
+        f
+    }
+
+    /// Windows makes shadow copies only for administrators. For everybody else, this tests that
+    /// the files wait as they always did, and that the reason is in the log.
+    #[test]
+    fn what_other_programs_have_locked_is_read_from_a_shadow_copy() {
+        let r = Rig::new(|j| j.rules.copy_security = true);
+        let large = "0123456789abcdef".repeat(200_000);
+        r.put(0, "notes.txt", "v1");
+        r.put(0, "sub/large.db", &large);
+        r.put(0, "free", "1");
+        let (mut notes, _large) = (lock(&r, "notes.txt"), lock(&r, "sub/large.db"));
+        let good = r.sync();
+        if !r.logged("Windows makes it only for administrators").is_empty() {
+            assert!(!good && r.tree(1) == [("free".into(), Some("1".into())), ("sub".into(), None)]);
+            assert_eq!(r.logged("have to wait").len(), 1, "said once for all files");
+            return;
+        }
+        assert!(good, "{:#?}", r.logged(""));
+        assert_eq!(r.get(1, "notes.txt").as_deref(), Some("v1"));
+        assert!(r.get(1, "sub/large.db").unwrap() == large, "a file that is copied in another way");
+        assert_eq!(r.logged("read from a shadow copy").len(), 2);
+        let mtime = |root, rel| fs::metadata(r.path(root, rel)).unwrap().modified().unwrap();
+        assert_eq!(mtime(1, "notes.txt"), mtime(0, "notes.txt"));
+        assert!(r.sync() && r.rows("all").iter().all(|x| x.progress != Progress::Done), "nothing is left to do");
+
+        // What the program writes later arrives later, and the version from before is kept.
+        notes.write_all(b"v2 is longer").unwrap();
+        assert!(r.sync(), "{:#?}", r.logged(""));
+        assert_eq!(r.get(1, "notes.txt").as_deref(), Some("v2 is longer"));
+        assert_eq!(r.versions(1, "Modified").len(), 1);
+        assert!(r.tree(1).iter().all(|(p, _)| !p.ends_with("onesync-tmp")));
+    }
+
+    #[test]
+    fn a_shadow_copy_is_made_only_if_it_helps_and_is_wanted() {
+        let r = Rig::new(|_| {});
+        r.put(0, "arriving", "half of i");
+        // Created just now, so somebody is probably still writing it.
+        let arriving = File::options().read(true).share_mode(0).open(r.path(0, "arriving")).unwrap();
+        assert!(!r.sync());
+        drop(arriving);
+        r.eng.update(|p| { p.settings.transfers.shadow = false; Ok(()) }).unwrap();
+        r.put(0, "old", "1");
+        let _old = lock(&r, "old");
+        assert!(!r.sync());
+        assert_eq!(r.tree(1), [("arriving".into(), Some("half of i".into()))]);
+        assert_eq!(r.logged("shadow copy"), [""; 0]);
+    }
+
+    /// What was reviewed is copied, and nothing else.
+    #[test]
+    fn a_locked_file_that_changes_after_the_analysis_is_left_alone() {
+        let r = Rig::new(|_| {});
+        r.put(0, "f", "v1");
+        let mut f = lock(&r, "f");
+        assert!(r.analyze());
+        f.write_all(b"v2 is longer").unwrap();
+        assert!(!r.sync());
+        assert_eq!(r.tree(1), []);
+        assert!(r.sync() || !r.logged("only for administrators").is_empty());
+    }
     #[test]
     fn an_error_can_be_answered_with_retry() {
         let r = Rig::new(|j| j.handling.other_error.manual = OnError::Alert);
@@ -1310,4 +1399,411 @@ mod windows {
         assert!(r.sync());
         assert!(r.get(1, "ro.txt").is_none());
     }
+}
+
+// ---------------------------------------------------------------- several jobs on one disk
+
+impl Rig {
+    /// Another job, with folders and a file of its own on the same disk.
+    fn another(&self, name: &str) -> (String, PathBuf) {
+        let mut job = self.eng.job(&self.id).unwrap().duplicate();
+        job.name = name.into();
+        let base = self.tmp.path().join(name);
+        for (i, root) in job.roots.iter_mut().enumerate() {
+            let p = base.join(format!("r{i}"));
+            fs::create_dir_all(&p).unwrap();
+            root.location = folder(&p);
+        }
+        fs::write(base.join("r0/file.txt"), name).unwrap();
+        let id = job.id.clone();
+        self.eng.save_job(job).unwrap();
+        (id, base.join("r1/file.txt"))
+    }
+    /// The job of this rig copies for a few seconds from now on.
+    fn copy_slowly(&self) -> std::thread::JoinHandle<bool> {
+        let limit = SpeedLimit { on: true, kb_per_sec: 1000, hours: None };
+        self.eng.update(|p| { p.settings.transfers.limit = limit; Ok(()) }).unwrap();
+        fs::write(self.path(0, "large"), vec![7u8; 4 << 20]).unwrap();
+        let run = self.eng.start(&self.id, Goal::Synchronize, false).unwrap();
+        self.until(|| self.state() == State::Synchronizing && self.eng.status(&self.id).bytes_done > 0);
+        run
+    }
+    fn state_of(&self, job: &str) -> State {
+        self.eng.session(job).state()
+    }
+}
+
+#[test]
+fn jobs_on_the_same_disk_take_turns() {
+    let r = Rig::new(|_| {});
+    let ((second, file2), (third, file3)) = (r.another("second"), r.another("third"));
+    let run1 = r.copy_slowly();
+    let run2 = r.eng.start(&second, Goal::Synchronize, false).unwrap();
+    let run3 = r.eng.start(&third, Goal::Synchronize, false).unwrap();
+    r.until(|| r.state_of(&second) == State::Queued && r.state_of(&third) == State::Queued);
+    let status = r.eng.status(&second);
+    assert_eq!(status.activity.to_string(), "Waiting for \"Test\", which uses the same disk or server");
+    assert_eq!((status.scanned, r.eng.overview(&second).roots.len()), (0, 0), "it has not read anything yet");
+    assert!(r.eng.start(&second, Goal::Synchronize, true).is_err(), "it is in line already");
+    assert!(r.eng.any_active() && r.eng.save_job(r.eng.job(&second).unwrap()).is_err());
+
+    // Whoever is stopped while waiting does nothing at all.
+    r.eng.stop(&third);
+    assert!(!run3.join().unwrap());
+    assert_eq!((r.state_of(&third), file3.exists()), (State::Idle, false));
+    assert_eq!((r.state(), r.state_of(&second), file2.exists()), (State::Synchronizing, State::Queued, false));
+
+    assert!(run1.join().unwrap() && run2.join().unwrap());
+    r.assert_same();
+    assert_eq!(fs::read_to_string(&file2).unwrap(), "second");
+    let run = |job: &str| r.eng.history(Some(job)).unwrap().remove(0);
+    assert!(run(&second).started >= run(&r.id).finished, "the wait is not part of its time");
+    assert_eq!(r.logged("second: Waiting for \"Test\"").len(), 1, "{:#?}", r.logged(""));
+}
+
+#[test]
+fn without_the_queue_all_jobs_run_at_once() {
+    let r = Rig::new(|_| {});
+    let (second, file) = r.another("second");
+    let run1 = r.copy_slowly();
+    let run2 = r.eng.start(&second, Goal::Synchronize, false).unwrap();
+    r.until(|| r.state_of(&second) == State::Queued);
+    // Also for those that are waiting already.
+    r.eng.update(|p| { p.settings.transfers.queue = false; Ok(()) }).unwrap();
+    assert!(run2.join().unwrap() && file.exists());
+    assert_eq!(r.state(), State::Synchronizing);
+    assert!(run1.join().unwrap());
+}
+
+#[test]
+fn a_job_that_is_paused_or_asks_does_not_hold_up_others() {
+    let r = Rig::new(|j| j.handling.deletion.manual = OnWarning::Alert);
+    let (second, file) = r.another("second");
+    let run1 = r.copy_slowly();
+    r.eng.pause(&r.id, true);
+    assert!(r.eng.start(&second, Goal::Synchronize, false).unwrap().join().unwrap() && file.exists());
+    r.eng.pause(&r.id, false);
+    assert!(run1.join().unwrap());
+
+    fs::remove_file(r.path(0, "large")).unwrap();
+    let run1 = r.eng.start(&r.id, Goal::Synchronize, false).unwrap();
+    let question = r.wait_for_message();
+    assert_eq!(r.state(), State::Waiting);
+    fs::write(file.with_file_name("other.txt"), "x").unwrap();
+    assert!(r.eng.start(&second, Goal::Synchronize, false).unwrap().join().unwrap());
+    assert_eq!(r.state(), State::Waiting);
+    r.eng.answer(&r.id, question.id, Choice::Proceed, false).unwrap();
+    assert!(r.finish(run1));
+    r.assert_same();
+}
+
+/// The question comes while files are being copied, and nobody is there to answer it.
+#[cfg(windows)]
+#[test]
+fn a_question_about_a_file_does_not_hold_up_others_either() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let r = Rig::new(|j| j.handling.other_error.manual = OnError::Alert);
+    let (second, file) = r.another("second");
+    r.put(0, "used", "x");
+    let used = File::options().read(true).write(true).share_mode(0).open(r.path(0, "used")).unwrap();
+    let run1 = r.eng.start(&r.id, Goal::Synchronize, false).unwrap();
+    let question = r.wait_for_message();
+    assert!(r.eng.start(&second, Goal::Synchronize, false).unwrap().join().unwrap() && file.exists());
+    drop(used);
+    r.eng.answer(&r.id, question.id, Choice::Retry, false).unwrap();
+    assert!(r.finish(run1));
+    r.assert_same();
+}
+
+// ---------------------------------------------------------------- checking contents
+
+/// Change one byte the way a failing disk does: without a new time.
+fn damage(file: &Path, at: usize) {
+    let time = fs::metadata(file).unwrap().modified().unwrap();
+    let mut data = fs::read(file).unwrap();
+    data[at] ^= 1;
+    fs::write(file, data).unwrap();
+    File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
+}
+
+impl Rig {
+    fn check(&self) -> bool {
+        self.finish(self.eng.start(&self.id, Goal::Check, false).unwrap())
+    }
+    fn messages(&self) -> Vec<String> {
+        self.eng.overview(&self.id).messages.into_iter().map(|m| m.text.to_string()).collect()
+    }
+    /// Files with different contents, and what is said about them.
+    fn different(&self) -> Vec<(String, String)> {
+        let rows = self.rows("questionable").into_iter();
+        rows.map(|r| (r.path, r.note.map(|n| n.to_string()).unwrap_or_default())).collect()
+    }
+    fn place(&self, root: usize) -> String {
+        self.tmp.path().join(format!("r{root}")).display().to_string()
+    }
+}
+
+#[test]
+fn damage_that_size_and_time_do_not_show_is_found_and_repaired() {
+    let r = Rig::new(|_| {});
+    r.put(0, "good.txt", "good");
+    r.put(0, "d/small.txt", "small file");
+    // Copied in parts.
+    fs::write(r.path(0, "large.bin"), (0..34u32 << 18).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect::<Vec<_>>()).unwrap();
+    assert!(r.sync());
+    let before = (r.tree(0), r.tree(1));
+    assert!(r.check(), "{:?}", r.messages());
+    assert_eq!((r.state(), r.messages()), (State::Analyzed, vec!["3 files checked, no difference found".to_string()]));
+    assert!(before == (r.tree(0), r.tree(1)), "it only reads");
+
+    damage(&r.path(1, "d/small.txt"), 3);
+    damage(&r.path(0, "large.bin"), 33 << 20);
+    let damaged = (r.tree(0), r.tree(1));
+    assert!(r.analyze() && r.rows("unchanged").iter().filter(|x| !x.folder).count() == 3, "a comparison does not notice");
+    assert!(!r.check());
+    let changed = |root| format!("The contents have changed in {}, although size and time are the same", r.place(root));
+    assert_eq!(r.different(), [("d/small.txt".to_string(), changed(1)), ("large.bin".to_string(), changed(0))]);
+    assert!(damaged == (r.tree(0), r.tree(1)), "it only reports");
+    assert!(r.rows("questionable").iter().all(|x| x.action == Action::Nothing && x.proposed == Action::Nothing));
+    assert_eq!(r.logged("Test: ").iter().filter(|l| l.contains("have changed in")).count(), 2, "{:#?}", r.logged(""));
+
+    // Without a decision, nothing happens to them.
+    assert!(r.sync());
+    assert!(damaged == (r.tree(0), r.tree(1)));
+    assert!(!r.check());
+    let row = |name: &str| r.rows("questionable").into_iter().find(|x| x.path == name).unwrap().index;
+    r.eng.choose(&r.id, &[row("d/small.txt")], Action::CopyFrom(0)).unwrap();
+    r.eng.choose(&r.id, &[row("large.bin")], Action::CopyFrom(1)).unwrap();
+    assert!(r.sync());
+    assert!(before == (r.tree(0), r.tree(1)), "everything is as it was");
+    assert!(r.check(), "{:?}", r.different());
+
+    // The history knows what was done, and nobody takes a check for a synchronization.
+    let runs = r.eng.history(Some(&r.id)).unwrap();
+    assert_eq!((runs[0].checked, runs[0].success, runs[0].files_processed, runs[0].files_copied), (true, true, 3, 0));
+    assert_eq!((runs[1].checked, runs[1].files_copied), (false, 2));
+    let synced = runs.iter().filter(|r| !r.checked).count() as u64;
+    assert_eq!(r.eng.statistics().unwrap()[0].1.runs, synced);
+}
+
+#[test]
+fn a_check_remembers_what_it_has_seen() {
+    let r = Rig::new(|j| j.rules.verify = false);
+    r.put(0, "a.txt", "contents of a");
+    r.put(0, "b.txt", "contents of b");
+    assert!(r.sync());
+    damage(&r.path(1, "a.txt"), 0);
+    assert!(!r.check());
+    let unknown = "The contents differ, although size and time are the same. Nothing shows which version is the right one";
+    assert_eq!(r.different(), [("a.txt".to_string(), unknown.to_string())]);
+    // The other file has a checksum now.
+    damage(&r.path(0, "b.txt"), 0);
+    assert!(!r.check());
+    assert_eq!(r.different().len(), 2);
+    assert!(r.different()[1].1.contains(&format!("have changed in {},", r.place(0))), "{:?}", r.different());
+
+    // A new version makes the old checksum worthless, also without a new one.
+    r.put(0, "b.txt", "new contents");
+    assert!(r.analyze() && r.sync());
+    damage(&r.path(1, "b.txt"), 0);
+    assert!(!r.check());
+    assert_eq!(r.different()[1], ("b.txt".to_string(), unknown.to_string()));
+}
+
+#[test]
+fn a_check_also_compares_folders_that_were_never_synchronized() {
+    let r = Rig::with(3, false, |j| j.source = Some(0));
+    for i in 0..3 {
+        r.put(i, "same.txt", "same");
+        r.put(i, "f.txt", if i == 1 { "abd" } else { "abc" });
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        for f in ["same.txt", "f.txt"] {
+            File::options().write(true).open(r.path(i, f)).unwrap().set_modified(time).unwrap();
+        }
+    }
+    // Nothing to compare it with, so it is no matter of this check.
+    r.put(0, "only here.txt", "x");
+    assert!(!r.check());
+    assert_eq!(r.eng.history(Some(&r.id)).unwrap()[0].files_processed, 2);
+    // Two against one.
+    assert!(r.different()[0].1.contains(&format!("have changed in {},", r.place(1))), "{:?}", r.different());
+    let row = r.rows("questionable").remove(0);
+    r.eng.choose(&r.id, &[row.index], Action::CopyFrom(0)).unwrap();
+    assert_eq!(r.rows("questionable")[0].targets, [1], "the third one is right already");
+    assert!(r.sync());
+    r.assert_same();
+}
+
+/// Nobody is there to answer questions, but reading changes nothing.
+#[test]
+fn a_check_without_a_window_needs_no_decisions() {
+    let r = Rig::with(2, true, |j| {
+        j.handling.deletion = PerMode::new(OnWarning::Alert, OnWarning::Stop);
+        j.handling.questionable = PerMode::new(OnWarning::Alert, OnWarning::Alert);
+    });
+    r.put(0, "a.txt", "a");
+    r.put(0, "b.txt", "b");
+    r.put(0, "c.txt", "c");
+    assert!(r.sync());
+    fs::remove_file(r.path(0, "a.txt")).unwrap();
+    r.put(0, "b.txt", "b0");
+    r.put(1, "b.txt", "b1");
+    let check = || r.finish(r.eng.start(&r.id, Goal::Check, true).unwrap());
+    assert!(check(), "{:?}", r.messages());
+    damage(&r.path(1, "c.txt"), 0);
+    assert!(!check());
+    assert_eq!((r.get(1, "a.txt").as_deref(), r.get(1, "b.txt").as_deref()), (Some("a"), Some("b1")));
+}
+
+/// With a window, the plan stays on the screen. So its questions have to be answered as after
+/// an analysis.
+#[test]
+fn a_check_does_not_hide_the_warnings_of_the_plan() {
+    let r = Rig::new(|j| j.handling.deletion.manual = OnWarning::Alert);
+    r.put(0, "a.txt", "a");
+    r.put(0, "b.txt", "b");
+    assert!(r.sync());
+    fs::remove_file(r.path(0, "a.txt")).unwrap();
+    assert!(r.check());
+    assert!(r.eng.start(&r.id, Goal::Synchronize, false).is_err());
+    let question = r.wait_for_message();
+    r.eng.answer(&r.id, question.id, Choice::Proceed, false).unwrap();
+    assert!(r.sync());
+    assert_eq!(r.get(1, "a.txt"), None);
+}
+
+#[test]
+fn a_check_can_be_stopped() {
+    let r = Rig::new(|_| {});
+    r.put(0, "a.txt", "contents");
+    fs::write(r.path(0, "large"), vec![7u8; 4 << 20]).unwrap();
+    assert!(r.sync());
+    let slow = || {
+        let limit = SpeedLimit { on: true, kb_per_sec: 1000, hours: None };
+        r.eng.update(|p| { p.settings.transfers.limit = limit; p.settings.transfers.files = 1; Ok(()) }).unwrap();
+        let run = r.eng.start(&r.id, Goal::Check, false).unwrap();
+        r.until(|| r.state() == State::Checking && r.eng.status(&r.id).bytes_done > 1000);
+        r.eng.stop(&r.id);
+        r.finish(run)
+    };
+    assert!(!slow());
+    assert_eq!(r.state(), State::Idle);
+    // What it has found until then is not lost.
+    damage(&r.path(1, "a.txt"), 0);
+    assert!(!slow());
+    assert_eq!((r.state(), r.different().len()), (State::Analyzed, 1));
+}
+
+#[cfg(windows)]
+#[test]
+fn files_that_cannot_be_opened_are_reported_and_not_called_damaged() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let r = Rig::new(|_| {});
+    r.put(0, "used", "x");
+    r.put(0, "free", "y");
+    assert!(r.sync());
+    let used = File::options().read(true).write(true).share_mode(0).open(r.path(1, "used")).unwrap();
+    assert!(!r.check());
+    assert!(r.different().is_empty());
+    let messages = r.messages();
+    assert!(messages.len() == 1 && messages[0].starts_with("1 file could not be checked."), "{messages:?}");
+    drop(used);
+    assert!(r.check());
+}
+
+// ---------------------------------------------------------------- copies without a job
+
+/// Copy once, as `onesync-cli --copy` does. Returns the job, whether it succeeded, and how many
+/// files it has copied.
+fn copy_once(r: &Rig, from: &Path, to: &Path) -> (String, bool, u64) {
+    let mut job = once::copy(from.to_str().unwrap(), to.to_str().unwrap()).unwrap();
+    job.handling.retry_delay_sec = 0;
+    let id = job.id.clone();
+    r.eng.add_once(job).unwrap();
+    let good = r.finish(r.eng.start(&id, Goal::Synchronize, true).unwrap());
+    let copied = r.eng.session(&id).counters.read().files_copied.load(std::sync::atomic::Ordering::Relaxed);
+    (id, good, copied)
+}
+
+#[test]
+fn a_copy_without_a_job_brings_everything_and_deletes_nothing() {
+    let r = Rig::with(2, true, |_| {});
+    let before = r.eng.profile();
+    r.put(1, "only here.txt", "stays");
+    r.put(1, "sub/old.txt", "older");
+    for name in ["a.txt", "sub/old.txt", "sub/deep/b.txt", "newer there.txt"] {
+        r.put(0, name, name);
+    }
+    fs::create_dir(r.path(0, "empty")).unwrap();
+    r.put(1, "newer there.txt", "edited there");
+    let to = r.path(1, "");
+    let (id, good, copied) = copy_once(&r, &r.path(0, ""), &to);
+    assert!(good && copied == 4, "{copied}: {:#?}", r.logged(""));
+    for name in ["a.txt", "sub/old.txt", "sub/deep/b.txt", "newer there.txt"] {
+        assert_eq!(r.get(1, name).as_deref(), Some(name));
+    }
+    assert!(r.path(1, "empty").is_dir());
+    assert_eq!(r.get(1, "only here.txt").as_deref(), Some("stays"));
+    assert_eq!(r.get(0, "only here.txt"), None, "nothing comes back");
+    let kept: Vec<String> = r.versions(1, "Modified").into_iter().map(|(_, text)| text).collect();
+    assert!(kept.len() == 2 && kept.contains(&"older".into()) && kept.contains(&"edited there".into()), "{kept:?}");
+    assert!(!r.logged("newer there.txt").is_empty(), "the log names what it has replaced although it was newer");
+
+    // Neither the settings nor the database know it any more. The history does.
+    assert_eq!(r.eng.profile(), before);
+    assert_eq!(r.eng.db.next_version(&id).unwrap(), 1);
+    assert!(r.eng.db.runs(None, 10).unwrap().iter().any(|x| x.job == id && x.success && x.files_copied == 4));
+
+    // What is deleted at the source later stays in the copy.
+    fs::remove_file(r.path(0, "a.txt")).unwrap();
+    let (again, good, copied) = copy_once(&r, &r.path(0, ""), &to);
+    assert!(good && copied == 0 && again == id);
+    assert!(r.get(1, "a.txt").is_some());
+}
+
+/// The second attempt copies only what is missing. A destination that is gone by then is made
+/// again: for a saved job, this would be an error.
+#[test]
+#[cfg(windows)]
+fn a_copy_without_a_job_can_be_repeated_until_it_is_complete() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let r = Rig::with(2, true, |_| {});
+    r.put(0, "a.txt", "a");
+    r.put(0, "locked.txt", "locked");
+    let to = r.path(1, "new/deeper");
+    let lock = File::options().read(true).share_mode(0).open(r.path(0, "locked.txt")).unwrap();
+    let (id, good, copied) = copy_once(&r, &r.path(0, ""), &to);
+    assert!(!good && copied == 1 && to.join("a.txt").exists());
+    drop(lock);
+    let (again, good, copied) = copy_once(&r, &r.path(0, ""), &to);
+    assert!(good && copied == 1 && again == id && to.join("locked.txt").exists());
+
+    let lock = File::options().read(true).share_mode(0).open(r.path(0, "locked.txt")).unwrap();
+    fs::remove_dir_all(&to).unwrap();
+    assert!(!copy_once(&r, &r.path(0, ""), &to).1);
+    drop(lock);
+    fs::remove_dir_all(&to).unwrap();
+    let (_, good, copied) = copy_once(&r, &r.path(0, ""), &to);
+    assert!(good && copied == 2, "{:#?}", r.logged(""));
+}
+
+#[test]
+fn a_single_file_can_be_copied_into_a_folder_beside_it() {
+    let r = Rig::with(2, true, |_| {});
+    for name in ["report.txt", "other.txt", "sub/report.txt"] {
+        r.put(0, name, name);
+    }
+    let file = r.path(0, "report.txt");
+    // Inside the folder with the file, outside of it, and around it.
+    for to in [r.path(0, "backup"), r.path(1, "copies"), r.tmp.path().into()] {
+        let (_, good, copied) = copy_once(&r, &file, &to);
+        assert!(good && copied == 1, "{}: {:#?}", to.display(), r.logged(""));
+        assert_eq!(fs::read_to_string(to.join("report.txt")).unwrap(), "report.txt");
+        assert!(!to.join("other.txt").exists() && !to.join("sub").exists());
+    }
+    assert!(!copy_once(&r, &file, &r.path(0, "")).1, "onto itself");
+    assert_eq!(r.get(0, "report.txt").as_deref(), Some("report.txt"));
+    // Whole folders cannot be copied into themselves.
+    assert!(!copy_once(&r, &r.path(0, ""), &r.path(0, "sub/copy")).1);
+    assert!(!r.path(0, "sub/copy").exists());
 }

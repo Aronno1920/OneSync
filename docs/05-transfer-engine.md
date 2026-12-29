@@ -37,7 +37,7 @@ If the original changes meanwhile, the copy is discarded. If anything fails, the
 
 - **Short ones** within a file: a failed request is repeated up to 6 times, with pauses that grow from 0.2 to 10 seconds. What lasts longer follows the settings of the job under *Warnings and errors*.
 - **Long ones,** including crashes: from 16 MB on, a checkpoint is written every 5 seconds. It lists the parts that have reached the disk, with their checksums. The next run checks that the original is the same version and that the unfinished file is still there, and sends only what is missing.
-- **Changed large files:** for SFTP, S3 and OneSync on another computer, the checksums of all parts are remembered. If the server can take over parts of the old version, only the changed ones are sent. For network shares this is left out: Windows would have to read the old file over the network, and a benefit could not be measured here.
+- **Changed large files:** for SFTP, S3 and OneSync on another computer, the checksums of all parts are remembered. If the server can take over parts of the old version, only the changed ones are sent. Up to version 1.3.3 this did not work in jobs: the checksums were never stored, so the whole file was sent. For network shares this is left out: Windows would have to read the old file over the network, and a benefit could not be measured here.
 
 ## Measurements
 
@@ -116,6 +116,27 @@ A protocol of one's own is only justified by a measurable benefit. Both were com
 - The simulated line never loses anything for SFTP, but drops packets of OneSync's own transfer when they would have to wait too long. A real line with losses was not available.
 - The measurement also found a trap: OpenSSH for Windows answers read requests of 128 KB or more about five times as slowly as short ones if the way is long. OneSync therefore asks for at most 64 KB at a time, and for many of them at once.
 
+### Two jobs on the same disk
+
+Two jobs that are started together, once taking turns (the default) and once at the same time. Source and destination of both are on the RAID volume described above, 5 and 7 rounds:
+
+| What | | All finished after | Range | First job finished after | Memory |
+|---|---|---|---|---|---|
+| One file of 1 GB each | Taking turns | 14.1 s | 13.4–15.0 | 7.2 s | 74 MB |
+| | At the same time | 13.3 s | 12.6–14.6 | 13.2 s | 138 MB |
+| 5,000 small files each | Taking turns | 4.6 s | 4.0–6.2 | 2.5 s | 29 MB |
+| | At the same time | 3.6 s | 3.3–3.9 | 3.1 s | 35 MB |
+
+- **Taking turns does not save time here.** For large files there is no clear difference, and small files take 28 % more time (35 % in an earlier series). A RAID volume can do several things at once.
+- What it does bring: the first job is finished after about half the time with large files, and after about four fifths with small ones. The jobs do not take memory at the same time.
+- It stays the default, because it was wanted that way and because a single hard disk, which has to move its heads between two jobs, could not be measured. *Options > Transfers* switches it off.
+
+### Checking files
+
+Both folders are on the same volume and both are read completely, 5 rounds: one file of 2 GB took 18.2 s (17.5–18.5), which is 225 MB/s for both folders together. 10,000 small files with 138 MB took 2.4 s (2.3–2.9).
+
+Remembering the checksum of every copy costs no measurable time: copying 10,000 small files took 5.2 s (3.9–7.0) with it and 5.3 s (4.1–8.1) without, 12 rounds each.
+
 ### Continuing after an interruption
 
 2 GB on local disks, killed halfway, 5 rounds: finished after 8.7 to 11.0 s instead of 11.8 to 12.7 s for the whole file. Between 1.2 and 1.5 GB were written again: the missing half, and what had been written since the last checkpoint.
@@ -123,6 +144,9 @@ A protocol of one's own is only justified by a measurable benefit. Both were com
 ## Not measured
 
 - **SSD and hard disk separately.** This computer has one volume of an unknown kind. The numbers for SSDs, hard disks and removable drives follow from general experience: a hard disk loses time when it has to jump between files, so it gets fewer at a time. The number of small files corrects itself by measuring.
+- **Two jobs on a single hard disk or SSD,** and two jobs on the same file server. That they should take turns there follows from general experience only.
+- **Shadow copies for locked files.** Making one took 2 to 3 seconds in single test runs. It was not measured in rounds, because every shadow copy holds back writing on its volume for a moment, and other programs work on this server. A run makes at most one per volume, and only if a file is locked.
+- **Checking files on servers.** How long it takes depends on the line, except with OneSync on the other computer, which reads its files itself.
 - **Real networks,** local and remote, SMB Multichannel over several network cards, and real S3 or WebDAV providers. rclone took their place on the same computer.
 - **Sharing data on ReFS.** There is no such volume here. If it fails, OneSync copies normally.
 - **Linux and macOS.** The engine compiles for both but has never run there.

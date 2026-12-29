@@ -257,7 +257,7 @@ impl Storage for LocalStorage {
     }
 }
 
-pub use sys::{connect_share, copy_security, drives, supports_recycle_bin, Drive};
+pub use sys::{behind_letter, connect_share, copy_security, drives, supports_recycle_bin, Drive};
 
 #[cfg(windows)]
 mod sys {
@@ -396,6 +396,24 @@ mod sys {
         }
     }
 
+    /// The share behind a drive letter that does not exist for this program. The letters that a
+    /// user has assigned to shares are known neither to services nor to programs that run as
+    /// administrator.
+    pub fn behind_letter(path: &str) -> Option<String> {
+        // SAFETY: no arguments.
+        share_instead(path, unsafe { GetLogicalDrives() }, |l| crate::registry::of_user(&format!(r"Network\{l}"), "RemotePath"))
+    }
+
+    /// `drives` has a bit for every letter that exists.
+    pub(super) fn share_instead(path: &str, drives: u32, share: impl Fn(&str) -> Option<String>) -> Option<String> {
+        let (letter, rest) = path.trim().split_once(':')?;
+        let [l] = letter.as_bytes() else { return None };
+        if !l.is_ascii_alphabetic() || drives & (1 << (l.to_ascii_uppercase() - b'A')) != 0 {
+            return None;
+        }
+        Some(format!("{}{rest}", share(letter)?.trim_end_matches('\\')))
+    }
+
     #[derive(Debug, Clone, serde::Serialize)]
     pub struct Drive {
         /// Such as `E:\`
@@ -470,6 +488,9 @@ mod sys {
     pub fn copy_security(_from: &Path, _to: &Path) -> Result<()> {
         Ok(())
     }
+    pub fn behind_letter(_path: &str) -> Option<String> {
+        None
+    }
     pub fn connect_share(_path: &str, _login: &str, _password: &str) -> Result<()> {
         Err(Error::other(text!("error.mount_first")))
     }
@@ -483,5 +504,22 @@ mod sys {
     }
     pub fn drives() -> Vec<Drive> {
         Vec::new()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::sys::share_instead;
+
+    #[test]
+    fn letters_of_shares_are_replaced_only_if_they_are_missing() {
+        let share = |l: &str| l.eq_ignore_ascii_case("z").then(|| r"\\server\share\".to_string());
+        let c_and_d = 0b1100;
+        assert_eq!(share_instead(r" Z:\Photos ", c_and_d, share).as_deref(), Some(r"\\server\share\Photos"));
+        assert_eq!(share_instead(r"z:\", c_and_d, share).as_deref(), Some(r"\\server\share\"));
+        assert_eq!(share_instead(r"Z:\Photos", c_and_d | 1 << 25, share), None, "the letter exists");
+        for other in [r"C:\Photos", r"Y:\Photos", r"\\server\share\x", r"\\?\Z:\x", "1:\\x", ""] {
+            assert_eq!(share_instead(other, c_and_d, share), None, "{other}");
+        }
     }
 }

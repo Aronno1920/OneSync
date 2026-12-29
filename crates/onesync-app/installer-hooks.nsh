@@ -6,7 +6,18 @@ VIAddVersionKey "CompanyName" "bdSpark"
 ; know it, so without the steps below, there would be two programs, icons and entries in Windows.
 Var UserCopy
 
+; The Windows service, if there is one that runs the program in this folder. Otherwise, and in
+; versions without a service, this does nothing.
+!macro Service action
+  ${If} ${FileExists} "$INSTDIR\onesync-cli.exe"
+    nsExec::Exec `"$INSTDIR\onesync-cli.exe" --service ${action}`
+    Pop $0
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
+  ; It uses the files that are replaced.
+  !insertmacro Service stop
   ReadRegStr $UserCopy HKCU "${UNINSTKEY}" "UninstallString"
   ${If} $UserCopy != ""
     StrCpy $UserCopy $UserCopy -1 1    ; without the quotes
@@ -27,6 +38,7 @@ Var UserCopy
   ${If} $UserCopy != ""
     !insertmacro ReplaceUserCopy
   ${EndIf}
+  !insertmacro Service start
 !macroend
 
 ; Settings and history are in AppData\Roaming and are used by the new program as they are.
@@ -74,6 +86,18 @@ Var UserCopy
   Pop $0
   ${If} $0 = 1
     Delete "${file}"
+  ${EndIf}
+!macroend
+
+; The installer of a newer version usually runs this first. It runs the uninstaller where it is,
+; while Windows runs a copy with another name. The service has to stay then: setting it up again
+; would need the password of the user, and nobody would notice that jobs no longer run at night.
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode = 1
+  ${OrIf} $EXEFILE == "uninstall.exe"
+    !insertmacro Service stop
+  ${Else}
+    !insertmacro Service remove
   ${EndIf}
 !macroend
 

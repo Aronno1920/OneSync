@@ -12,7 +12,7 @@ mod imp {
 
     fn read(root: HKEY, key: &str, name: &str) -> Option<String> {
         let (key, name) = (wide(key), wide(name));
-        let mut text = [0u16; 128];
+        let mut text = [0u16; 1024];
         let mut size = size_of_val(&text) as u32;
         // SAFETY: the names are null-terminated, and `size` is that of the buffer in bytes.
         let code = unsafe {

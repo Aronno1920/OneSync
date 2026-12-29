@@ -100,6 +100,7 @@ function Measure-Run([string]$Title, [string]$Program, [string]$Arguments, [int]
 # Runs one script against the window of a program that has been started already.
 function Invoke-WindowScript([string]$Name) {
     $env:ONESYNC_TEST = $window
+    $env:ONESYNC_BIN = $bin
     node "$PSScriptRoot\window\driver.mjs" "$PSScriptRoot\window\$Name.mjs"
 }
 

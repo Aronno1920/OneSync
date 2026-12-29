@@ -1,6 +1,7 @@
 //! Automatic synchronization: decides once per second which jobs are due, and has the folders of
 //! those watched that start when files change (see [`crate::watch`]).
 
+use crate::background::Link;
 use crate::engine::Engine;
 use crate::i18n::Text;
 use crate::model::{AtTime, Job, Location, LogLevel};
@@ -34,19 +35,23 @@ impl Scheduler {
         let thread = std::thread::spawn(move || {
             // First of all, so that no change is missed. Looking at the drives can take a while.
             let mut guards = Guards::default();
-            guards.follow(&eng);
+            // A window leaves everything to a program in the background as long as there is one.
+            let mut link = (!eng.is_background()).then(|| Link::new(&eng));
+            let mut on_duty = link.as_mut().is_none_or(|l| !l.follow(&eng));
+            guards.follow(&eng, on_duty);
             let mut clock = Clock::new();
             let mut free = FreeEdition::default();
             free.follow(&eng);
-            if !light {
+            if !light && on_duty {
                 for j in eng.profile().jobs.iter().filter(|j| j.automation.on_start) {
                     let _ = launch(&eng, j, "schedule.program_started");
                 }
             }
             loop {
-                guards.follow(&eng);
+                on_duty = link.as_mut().is_none_or(|l| !l.follow(&eng));
+                guards.follow(&eng, on_duty);
                 free.follow(&eng);
-                clock.tick(&eng, &guards);
+                clock.tick(&eng, &guards, on_duty);
                 if stopped.recv_timeout(Duration::from_secs(1)) != Err(mpsc::RecvTimeoutError::Timeout) {
                     break;
                 }
@@ -83,7 +88,6 @@ pub fn run_exit_jobs(eng: &Arc<Engine>) {
 /// `why` is the key of the reason. Refusals are temporary, so the caller tries again. They come
 /// with the key of what to say about them, unless the job is running, which everybody can see.
 fn launch(eng: &Arc<Engine>, job: &Job, why: &'static str) -> Result<(), Option<&'static str>> {
-    let session = eng.session(&job.id);
     if eng.start(&job.id, Goal::Synchronize, true).is_ok() {
         eng.log.job(LogLevel::Brief, &job.name, text!("schedule.automatic", why = Text::key(why)));
         Ok(())
@@ -91,7 +95,7 @@ fn launch(eng: &Arc<Engine>, job: &Job, why: &'static str) -> Result<(), Option<
         Err(Some("schedule.hold.free_over"))
     } else if eng.is_paused() {
         Err(Some("schedule.hold.paused"))
-    } else if session.is_under_review() {
+    } else if eng.is_reviewed(&job.id, false) {
         Err(Some("schedule.hold.reviewed"))
     } else {
         Err(None)
@@ -130,11 +134,11 @@ struct Guards {
 }
 
 impl Guards {
-    /// Make the guards fit the jobs as they are now.
-    fn follow(&mut self, eng: &Arc<Engine>) {
+    /// Make the guards fit the jobs as they are now. There are none if another program does that.
+    fn follow(&mut self, eng: &Arc<Engine>, on_duty: bool) {
         /// If it happens again and again, it must not take all the time of the computer.
         const PAUSE: Duration = Duration::from_secs(60);
-        let jobs = eng.profile().jobs;
+        let jobs = if on_duty { eng.profile().jobs } else { vec![] };
         let job = |id: &str| jobs.iter().find(|j| j.id == id);
         self.fallen.retain(|_, t| t.elapsed() < PAUSE);
         self.all.retain(|id, g| {
@@ -191,11 +195,27 @@ impl Clock {
         }
     }
 
-    fn tick(&mut self, eng: &Arc<Engine>, guards: &Guards) {
+    /// If another program is on duty, this only keeps up with the time, so that nothing is done
+    /// twice or late when it takes over.
+    fn tick(&mut self, eng: &Arc<Engine>, guards: &Guards, on_duty: bool) {
         let now = Local::now();
         let jobs = eng.profile().jobs;
         let arrived = self.arrived_drives(&jobs);
         let idle = idle_time();
+        if !on_duty {
+            self.due.clear();
+            self.held.clear();
+            self.last_run.clear();
+            for (job, min) in jobs.iter().filter_map(|j| Some((j, j.automation.on_idle_min?))) {
+                if idle < Duration::from_secs(min.max(1) * 60) {
+                    self.idle_done.remove(&job.id);
+                } else {
+                    self.idle_done.insert(job.id.clone());
+                }
+            }
+            self.last_tick = now;
+            return;
+        }
         self.due.retain(|id, _| jobs.iter().any(|j| j.id == *id && j.automation.any()));
 
         for job in jobs.iter().filter(|j| j.automation.any()) {
@@ -295,10 +315,19 @@ fn drive_mask() -> u32 {
     unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() }
 }
 
+/// How long nobody has used the computer.
 #[cfg(windows)]
 fn idle_time() -> Duration {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut session = 0;
+    // SAFETY: the number of this process, and a place for the answer.
+    let known = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } != 0;
+    if known && session == 0 {
+        // Services have a session of their own, in which there is never any input.
+        return idle_time_of_all();
+    }
     let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
     // SAFETY: `info` is valid and its size field is set.
     unsafe {
@@ -307,6 +336,41 @@ fn idle_time() -> Duration {
         }
         // Both values wrap around together after 49 days.
         Duration::from_millis(GetTickCount().wrapping_sub(info.dwTime) as u64)
+    }
+}
+
+/// The same for everybody who is logged on. Nobody at all counts as idle for ever. Windows does
+/// not tell when somebody last used the screen and keyboard of the computer itself, so whoever
+/// has logged on there counts as busy until the computer is locked.
+#[cfg(windows)]
+fn idle_time_of_all() -> Duration {
+    use windows_sys::Win32::System::RemoteDesktop::*;
+    let (mut all, mut n) = (std::ptr::null_mut(), 0);
+    // SAFETY: Windows allocates the list and every answer, which are released again. An answer
+    // counts only if it has the expected size.
+    unsafe {
+        if WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut all, &mut n) == 0 {
+            return Duration::ZERO;
+        }
+        let mut idle = Duration::MAX;
+        for s in std::slice::from_raw_parts(all, n as usize).iter().filter(|s| s.State == WTSActive) {
+            let (mut answer, mut size) = (std::ptr::null_mut(), 0);
+            let ok = WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, s.SessionId, WTSSessionInfo, &mut answer, &mut size) != 0;
+            let mut mine = Duration::ZERO;
+            if ok && size as usize >= size_of::<WTSINFOW>() {
+                let info = &*(answer as *const WTSINFOW);
+                if info.LastInputTime > 0 {
+                    // In units of 100 nanoseconds.
+                    mine = Duration::from_micros((info.CurrentTime - info.LastInputTime).max(0) as u64 / 10);
+                }
+            }
+            if ok {
+                WTSFreeMemory(answer as _);
+            }
+            idle = idle.min(mine);
+        }
+        WTSFreeMemory(all as _);
+        idle
     }
 }
 

@@ -35,8 +35,11 @@ const WAITING: usize = 10_000;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS log(
-    id INTEGER PRIMARY KEY, time INTEGER NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL);
+    id INTEGER PRIMARY KEY, time INTEGER NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL,
+    background INTEGER NOT NULL DEFAULT 0);
 ";
+/// For a database from before that column.
+const ADDED: &str = "ALTER TABLE log ADD COLUMN background INTEGER NOT NULL DEFAULT 0";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Line {
@@ -60,6 +63,8 @@ struct Stored {
     time: i64,
     level: LogLevel,
     text: String,
+    /// From a program that works in the background, so that a window shows it too.
+    background: bool,
 }
 
 struct Inner {
@@ -68,6 +73,7 @@ struct Inner {
     keep: usize,
     level: LogLevel,
     path: PathBuf,
+    background: bool,
 }
 
 impl Inner {
@@ -92,16 +98,25 @@ pub struct Logger {
     /// Both are only `None` while the logger is dropped.
     orders: Option<Sender<Order>>,
     writer: Option<JoinHandle<()>>,
+    other: Mutex<Option<Followed>>,
+}
+
+/// The database to read what a program in the background writes.
+struct Followed {
+    /// `None` as long as there is nothing in it yet, or there is trouble with it.
+    conn: Option<Connection>,
+    /// The last line that was read.
+    last: i64,
 }
 
 impl Logger {
     pub fn new(path: PathBuf, s: &AppSettings) -> Self {
-        let inner = Inner { lines: VecDeque::new(), next: 1, keep: KEEP, level: s.log_level, path: path.clone() };
+        let inner = Inner { lines: VecDeque::new(), next: 1, keep: KEEP, level: s.log_level, path: path.clone(), background: false };
         let inner = Arc::new(Mutex::new(inner));
         let (orders, received) = mpsc::channel();
         let shown = inner.clone();
         let writer = std::thread::spawn(move || Book { path, conn: None, waiting: VecDeque::new(), failed: false }.keep(&received, &shown));
-        let l = Logger { inner, orders: Some(orders), writer: Some(writer) };
+        let l = Logger { inner, orders: Some(orders), writer: Some(writer), other: Mutex::default() };
         l.configure(s);
         l
     }
@@ -118,9 +133,67 @@ impl Logger {
     }
 
     pub fn set_path(&self, path: PathBuf) {
+        self.stop_following();
         let mut l = self.inner.lock();
         l.path = path.clone();
         self.order(Order::Move(path));
+    }
+
+    /// From now on, this is the log of the program that works in the background.
+    pub fn work_in_background(&self) {
+        self.inner.lock().background = true;
+    }
+
+    /// Show what the program in the background has written since the last call, or from now on if
+    /// this is the first one. Returns whether there was anything.
+    pub fn follow_background(&self) -> bool {
+        let mut other = self.other.lock();
+        // Trouble with the database is reported by whoever writes it.
+        let lines = self.new_in_background(&mut other).unwrap_or_else(|_| {
+            other.iter_mut().for_each(|o| o.conn = None);
+            vec![]
+        });
+        let mut l = self.inner.lock();
+        for (time, level, text) in &lines {
+            l.push(*time, level_of(level), Text::Plain(text.clone()));
+        }
+        !lines.is_empty()
+    }
+
+    fn new_in_background(&self, other: &mut Option<Followed>) -> rusqlite::Result<Vec<(i64, String, String)>> {
+        let path = self.path();
+        let Some(o) = other else {
+            // If it does not exist yet, everything in it will be new.
+            *other = Some(if path.is_file() {
+                let conn = open(&path)?;
+                let last = conn.query_row("SELECT COALESCE(MAX(id),0) FROM log", [], |r| r.get(0))?;
+                Followed { conn: Some(conn), last }
+            } else {
+                Followed { conn: None, last: 0 }
+            });
+            return Ok(vec![]);
+        };
+        let conn = match &mut o.conn {
+            Some(c) => c,
+            none if path.is_file() => none.insert(open(&path)?),
+            _ => return Ok(vec![]),
+        };
+        let mut q = conn.prepare_cached("SELECT id,time,level,text,background FROM log WHERE id>?1 ORDER BY id")?;
+        let mut rows = q.query([o.last])?;
+        let (mut out, mut last) = (Vec::new(), o.last);
+        while let Some(r) = rows.next()? {
+            last = r.get(0)?;
+            if r.get(4)? {
+                out.push((r.get(1)?, r.get(2)?, r.get(3)?));
+            }
+        }
+        o.last = last;
+        Ok(out)
+    }
+
+    /// The program in the background has ended, or there is none.
+    pub fn stop_following(&self) {
+        *self.other.lock() = None;
     }
 
     fn order(&self, order: Order) {
@@ -137,7 +210,7 @@ impl Logger {
         }
         let text = text.into();
         let time = Local::now().timestamp_millis();
-        self.order(Order::Store(Stored { time, level, text: one_line(&text) }));
+        self.order(Order::Store(Stored { time, level, text: one_line(&text), background: l.background }));
         l.push(time, level, text);
     }
 
@@ -227,6 +300,15 @@ fn name(level: LogLevel) -> &'static str {
     }
 }
 
+fn level_of(name: &str) -> LogLevel {
+    match name {
+        "verbose" => LogLevel::Verbose,
+        "warning" => LogLevel::Warning,
+        "error" => LogLevel::Error,
+        _ => LogLevel::Brief,
+    }
+}
+
 fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     // The program and the command line may write at the same time.
@@ -235,6 +317,11 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.execute_batch(SCHEMA)?;
+    let has_it = |c: &Connection| c.prepare("SELECT background FROM log LIMIT 0").is_ok();
+    if !has_it(&conn) {
+        // Two programs may do this at the same time.
+        conn.execute_batch(ADDED).or_else(|e| if has_it(&conn) { Ok(()) } else { Err(e) })?;
+    }
     Ok(conn)
 }
 
@@ -314,9 +401,9 @@ impl Book {
         };
         let tx = conn.transaction()?;
         {
-            let mut q = tx.prepare_cached("INSERT INTO log(time,level,text) VALUES(?1,?2,?3)")?;
+            let mut q = tx.prepare_cached("INSERT INTO log(time,level,text,background) VALUES(?1,?2,?3,?4)")?;
             for s in &self.waiting {
-                q.execute(params![s.time, name(s.level), s.text])?;
+                q.execute(params![s.time, name(s.level), s.text, s.background])?;
             }
         }
         tx.commit()
@@ -403,6 +490,55 @@ mod tests {
         assert!(both.iter().all(|l| l.since(0).len() == 50), "no warning");
         drop(both);
         assert_eq!(stored(&path).len(), 100);
+    }
+
+    #[test]
+    fn a_window_shows_what_a_program_in_the_background_writes() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(FILE);
+        // The database of an earlier version.
+        Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE log(id INTEGER PRIMARY KEY, time INTEGER NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL);
+             INSERT INTO log(time,level,text) VALUES(1,'brief','long ago')").unwrap();
+        let (window, other, task) = (logger(d.path(), LogLevel::Brief), logger(d.path(), LogLevel::Brief), logger(d.path(), LogLevel::Brief));
+        other.work_in_background();
+        other.add(LogLevel::Brief, "before");
+        other.flush();
+        assert!(!window.follow_background(), "from now on");
+        other.add(LogLevel::Warning, "damaged");
+        other.flush();
+        window.add(LogLevel::Brief, "mine");
+        task.add(LogLevel::Brief, "of a scheduled task");
+        window.flush();
+        task.flush();
+        other.add(LogLevel::Brief, "last");
+        other.flush();
+        assert!(window.follow_background() && !window.follow_background());
+        let lines: Vec<_> = window.since(0).into_iter().map(|l| (l.level, l.text)).collect();
+        let expected = [(LogLevel::Brief, "mine"), (LogLevel::Warning, "damaged"), (LogLevel::Brief, "last")];
+        assert_eq!(lines, expected.map(|(l, t)| (l, t.to_string())));
+        assert_eq!(stored(&path).len(), 6, "nothing is stored twice");
+    }
+
+    #[test]
+    fn a_window_misses_nothing_in_a_new_database() {
+        let d = tempfile::tempdir().unwrap();
+        let (window, other) = (logger(d.path(), LogLevel::Brief), logger(d.path(), LogLevel::Brief));
+        other.work_in_background();
+        let written = |text: &str| {
+            other.add(LogLevel::Brief, text);
+            other.flush();
+        };
+        assert!(!window.follow_background(), "there is no database yet");
+        written("first");
+        assert!(window.follow_background());
+        // Both use another folder now.
+        window.set_path(d.path().join("other.db"));
+        other.set_path(d.path().join("other.db"));
+        assert!(!window.follow_background());
+        written("second");
+        assert!(window.follow_background());
+        assert_eq!(window.since(0).into_iter().map(|l| l.text).collect::<Vec<_>>(), ["first", "second"]);
     }
 
     #[test]

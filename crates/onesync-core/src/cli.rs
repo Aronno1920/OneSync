@@ -8,10 +8,11 @@ use crate::text;
 use std::path::PathBuf;
 
 /// Every option with the key of its value, if it has one, and of its description.
-const OPTIONS: [(&str, &str, &str); 12] = [
+const OPTIONS: [(&str, &str, &str); 13] = [
     ("-s", "cli.value.some_jobs", "cli.option.s"),
     ("-sg", "cli.value.groups", "cli.option.sg"),
     ("-a", "cli.value.some_jobs", "cli.option.a"),
+    ("--check", "cli.value.some_jobs", "cli.option.check"),
     ("-setcur_job", "cli.value.job", "cli.option.setcur_job"),
     ("-e", "", "cli.option.e"),
     ("-es", "", "cli.option.es"),
@@ -48,6 +49,7 @@ pub struct Options {
     pub synchronize: Option<Which>,
     pub groups: Vec<String>,
     pub analyze: Option<Which>,
+    pub check: Option<Which>,
     pub current: Option<String>,
     pub exit: bool,
     pub exit_on_success: bool,
@@ -83,6 +85,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options> {
                 }
             }
             "-a" => o.analyze = Some(which(values())),
+            "--check" => o.check = Some(which(values())),
             "-setcur_job" => o.current = values().into_iter().next(),
             "-e" => o.exit = true,
             "-es" => o.exit_on_success = true,
@@ -122,6 +125,10 @@ impl Options {
     pub fn jobs_to_analyze(&self, eng: &Engine) -> Result<Vec<Job>> {
         self.analyze.as_ref().map_or(Ok(vec![]), |w| resolve(eng, w))
     }
+
+    pub fn jobs_to_check(&self, eng: &Engine) -> Result<Vec<Job>> {
+        self.check.as_ref().map_or(Ok(vec![]), |w| resolve(eng, w))
+    }
 }
 
 fn resolve(eng: &Engine, which: &Which) -> Result<Vec<Job>> {
@@ -159,5 +166,6 @@ mod tests {
         assert!(parse(["-sg".to_string()]).is_err());
         assert!(parse(["-lf".to_string()]).is_err());
         assert_eq!(p(&["-x", "-e"]).other, ["-x"]);
+        assert_eq!(p(&["--check", "-e"]).check, Some(Which::All));
     }
 }

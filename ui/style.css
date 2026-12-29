@@ -147,7 +147,7 @@ input[type=radio]:checked::before { content: ""; width: 7px; height: 7px; border
 .state.finished { color: var(--side-good) !important; }
 .state.failed { color: var(--side-bad) !important; }
 .state.ask, .state.waiting { background: var(--amber) !important; color: var(--on-amber) !important; }
-.state.analyzing, .state.synchronizing, .state.analyzed { color: var(--side-accent) !important; }
+.state.analyzing, .state.synchronizing, .state.checking, .state.analyzed { color: var(--side-accent) !important; }
 .job .state.synchronizing .icon { animation: turn 1.6s linear infinite; }
 @keyframes turn { to { transform: rotate(-360deg); } }
 
@@ -218,7 +218,7 @@ input[type=radio]:checked::before { content: ""; width: 7px; height: 7px; border
 #actions .paused-note .btn { min-height: var(--control-small); }
 .state-text { margin-inline-start: 8px; color: var(--dim); min-width: 0; font-size: var(--t-label); }
 .state-text::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-inline-end: 9px; border-radius: 50%; background: var(--line-control); vertical-align: 1px; }
-.state-text:is(.analyzed, .analyzing, .synchronizing)::before { background: var(--accent); }
+.state-text:is(.analyzed, .analyzing, .synchronizing, .checking)::before { background: var(--accent); }
 .state-text.finished { color: var(--good); }
 .state-text.waiting { color: var(--warn); }
 .state-text.bad { color: var(--bad); }

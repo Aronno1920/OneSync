@@ -46,6 +46,76 @@ $o = Invoke-Cmd '-s'; Write-Check 'one of all jobs fails: code 1, the others are
 $o = Invoke-Cmd '-s docs --quiet'; Write-Check '--quiet prints nothing' ($LASTEXITCODE -eq 0 -and -not $o) $o
 $o = Invoke-Cmd "-s docs -lf `"$g`" -e -m"; Write-Check '-lf; -e and -m are accepted' ($LASTEXITCODE -eq 0 -and @(node "$PSScriptRoot\log.mjs" "$g\onesync-log.db") -contains 'Synchronizing finished, job: "My Documents"') $o
 
+# Checking files: a changed byte, with the same size and time as before.
+$o = Invoke-Cmd '--check docs'; Write-Check '--check: nothing found, code 0' ($LASTEXITCODE -eq 0 -and $o -match 'Checking files finished, job: "My Documents"; Files checked: 2;') $o
+$time = (Get-Item "$g\Docs B\d.txt").LastWriteTimeUtc; Save-Text "$g\Docs B\d.txt" 'x'; (Get-Item "$g\Docs B\d.txt").LastWriteTimeUtc = $time
+$o = Invoke-Cmd '-s docs'; Write-Check 'a synchronization does not notice the damage' ($LASTEXITCODE -eq 0 -and [IO.File]::ReadAllText("$g\Docs B\d.txt") -eq 'x') $o
+$o = Invoke-Cmd '--check "My Documents"'; Write-Check '--check finds it, names the file and the folder, changes nothing: code 1' ($LASTEXITCODE -eq 1 -and $o -match '\\d\.txt: The contents have changed in .*Docs B' -and [IO.File]::ReadAllText("$g\Docs B\d.txt") -eq 'x') $o
+Clear-Copies; $o = Invoke-Cmd '-s docs'
+
+# Copies without a job.
+New-Item -ItemType Directory -Force "$g\Tree\sub" | Out-Null
+Save-Text "$g\Tree\one.txt" 'one'; Save-Text "$g\Tree\sub\two.txt" 'two'
+$settings = [IO.File]::ReadAllText("$d\settings.json")
+$o = Invoke-Cmd "--copy `"$g\Tree`" `"$g\Once\new folder`""; Write-Check '--copy: a folder with everything in it' ($LASTEXITCODE -eq 0 -and (Test-Path "$g\Once\new folder\one.txt") -and (Test-Path "$g\Once\new folder\sub\two.txt")) $o
+$o = Invoke-Cmd "--copy `"$g\Tree\one.txt`" `"$g\Tree\backup`""; Write-Check '--copy: one file, into a folder beside it' ($LASTEXITCODE -eq 0 -and "$((Get-ChildItem "$g\Tree\backup" -Force).Name)" -eq 'one.txt') $o
+Push-Location $g; $o = Invoke-Cmd '--copy Tree\sub Once\relative -s docs'; Pop-Location; Write-Check '--copy: relative paths, together with a job' ($LASTEXITCODE -eq 0 -and (Test-Path "$g\Once\relative\two.txt") -and $o -match 'Synchronizing finished, job: "My Documents"') $o
+$o = Invoke-Cmd "--copy `"$g\Tree`" `"$g\Tree\sub\inside`""; Write-Check '--copy: a folder into itself is refused' ($LASTEXITCODE -eq 1 -and $o -match 'must not contain each other' -and -not (Test-Path "$g\Tree\sub\inside")) $o
+$o = Invoke-Cmd "--copy `"$g\Tree`""; Write-Check '--copy with one path: code 2' ($LASTEXITCODE -eq 2 -and $o -match '--copy needs two paths') $o
+$o = Invoke-Cmd "--copy `"$g\Tree\`" `"$g\Once\b`""; Write-Check '--copy: \ before the quotation mark is explained' ($LASTEXITCODE -eq 2 -and $o -match 'must not end with \\') $o
+$o = Invoke-Cmd "--copy `"$g\nowhere`" `"$g\Once\c`""; Write-Check '--copy: the source does not exist: code 2' ($LASTEXITCODE -eq 2 -and $o -match 'Not found: .*nowhere' -and -not (Test-Path "$g\Once\c")) $o
+$o = Invoke-Cmd '--list'; Write-Check '--copy leaves no job behind' ($o -notmatch 'Tree' -and [IO.File]::ReadAllText("$d\settings.json") -ceq $settings) $o
+
+# Killed after 15 seconds, and then the same command again. What has arrived is written down every five seconds.
+New-Item -ItemType Directory -Force "$g\slowly" | Out-Null
+Save-Profile "$g\slowly" @() @() @{ transfers = @{ limit = @{ on = $true; kb_per_sec = 20480 } } }
+$block = New-Object byte[] (8MB); $random = New-Object Random 5
+$file = [IO.File]::Create("$g\Tree\sub\large.bin"); 1..50 | ForEach-Object { $random.NextBytes($block); $file.Write($block, 0, $block.Length) }; $file.Close()
+function Copy-Large([long]$Until) {
+    $p = Start-Process $cli -ArgumentList '--copy', "`"$g\Tree\sub`"", "`"$g\Once\large`"", '--data-dir', "`"$g\slowly`"" -PassThru -WindowStyle Hidden
+    $null = $p.Handle
+    $written = 0
+    while (-not $p.HasExited -and $written -lt $Until) {
+        $seen = (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)").WriteTransferCount
+        if ($seen) { $written = $seen }
+    }
+    $ended = $p.HasExited
+    if (-not $ended) { Stop-Process -Id $p.Id -Force }
+    [void]$p.WaitForExit(5000)
+    [pscustomobject]@{ Ended = $ended; Code = $p.ExitCode; Megabytes = [int]($written / 1MB) }
+}
+$first = Copy-Large 300MB
+Write-Check '--copy: killed, the unfinished file does not have its name yet' (-not $first.Ended -and -not (Test-Path "$g\Once\large\large.bin")) $first
+$second = Copy-Large ([long]::MaxValue)
+$same = (Get-FileHash "$g\Once\large\large.bin").Hash -eq (Get-FileHash "$g\Tree\sub\large.bin").Hash
+Write-Check '--copy: the same command continues it' ($second.Code -eq 0 -and $same -and $second.Megabytes -lt 300 -and -not (Get-ChildItem "$g\Once\large" -Filter *.onesync-tmp -Force)) "$first $second same: $same"
+# A file that another program has locked comes from a shadow copy, which only administrators get.
+$user = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
+if ($user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    function Get-Shadows { @(Get-CimInstance Win32_ShadowCopy | ForEach-Object { $_.ID }) }
+    function Wait-Until([scriptblock]$What) { for ($i = 0; $i -lt 300; $i++) { if (& $What) { return $true }; Start-Sleep -Milliseconds 200 }; $false }
+    $before = Get-Shadows
+    $hash = (Get-FileHash "$g\Tree\sub\large.bin").Hash
+    (Get-Item "$g\Tree\sub\large.bin").CreationTime = (Get-Date).AddDays(-2)
+    $lock = [IO.File]::Open("$g\Tree\sub\large.bin", 'Open', 'ReadWrite', 'None')
+    try {
+        $o = Invoke-Cmd "--copy `"$g\Tree\sub`" `"$g\Once\locked`""
+        $arrived = (Test-Path "$g\Once\locked\large.bin") -and (Get-FileHash "$g\Once\locked\large.bin").Hash -eq $hash
+        Write-Check 'a file that another program has locked is copied from a shadow copy' ($LASTEXITCODE -eq 0 -and $arrived -and $o -match 'read from a shadow copy: large.bin') $o
+        Write-Check 'the shadow copy is gone afterwards' (Wait-Until { (Get-Shadows).Count -eq $before.Count }) "$(Get-Shadows)"
+        $p = Start-Process $cli -ArgumentList '--copy', "`"$g\Tree\sub`"", "`"$g\Once\killed`"", '--data-dir', "`"$g\slowly`"" -PassThru -WindowStyle Hidden
+        $null = $p.Handle
+        $made = Wait-Until { (Get-Shadows).Count -gt $before.Count }
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+        [void]$p.WaitForExit(5000)
+        # Windows would keep it until the computer starts again.
+        $left = (Get-Shadows).Count - $before.Count
+        $null = & $cli --list --data-dir "$g\slowly"
+        Write-Check 'if the program is killed, the next start removes it' ($made -and $left -eq 1 -and (Get-Shadows).Count -eq $before.Count) "made: $made, left: $left, now: $(Get-Shadows)"
+    } finally { $lock.Close() }
+} else { 'skip locked files: only administrators get shadow copies' }
+New-EmptyFolder "$g\Once", "$g\Tree"
+
 $mb = New-Object byte[] (1MB)
 1..600 | ForEach-Object { [IO.File]::WriteAllBytes("$g\Slow A\$_.bin", $mb) }
 $both = 1..2 | ForEach-Object {
@@ -95,6 +165,18 @@ Write-Check '--serve --new-code: the old access code is refused' ($new -and $new
 Stop-Offer
 $o = Invoke-Cmd '--serve'; Write-Check '--serve without a folder: code 2' ($LASTEXITCODE -eq 2) $o
 
+# The Windows service, without setting one up. What the service does is the same with --daemon.
+$o = Invoke-Cmd '--service status'; Write-Check '--service status: there is none, code 1' ($LASTEXITCODE -eq 1 -and $o -match 'not set up') $o
+$o = Invoke-Cmd '--service'; Write-Check '--service without a word: code 2 and the words' ($LASTEXITCODE -eq 2 -and $o -match 'install, remove, start, stop, status') $o
+$o = Invoke-Cmd '--service install --account'; Write-Check '--account without a name: code 2' ($LASTEXITCODE -eq 2 -and $o -match '--account') $o
+$o = Invoke-Cmd '--service run'; Write-Check '--service run is only for Windows: code 2' ($LASTEXITCODE -eq 2 -and $o -match 'Only Windows') $o
+$o = Invoke-Cmd '--service start'; Write-Check '--service start: there is none, code 2' ($LASTEXITCODE -eq 2 -and $o -match 'not set up') $o
+$daemon = Start-Process $cli "--daemon --data-dir `"$g\client`"" -WindowStyle Hidden -PassThru
+Start-Sleep 2
+$o = (& $cli --daemon --data-dir "$g\client" 2>&1) -join "`n"
+Write-Check 'a second --daemon with the same settings: code 2' ($LASTEXITCODE -eq 2 -and $o -match 'already works in the background') $o
+Stop-Process -Id $daemon.Id -Force; [void]$daemon.WaitForExit(5000)
+
 # After ten days without a key. A job, a folder for others, and what still works.
 & "$bin\onesync-keys.exe" --free-edition 9 $d
 $o = Invoke-Cmd '-s docs'; Write-Check 'free edition: jobs run on the tenth day' ($LASTEXITCODE -eq 0) $o
@@ -103,6 +185,7 @@ Clear-Copies; $o = Invoke-Cmd '-s docs'
 Write-Check 'then they do not: code 2 and the reason' ($LASTEXITCODE -eq 2 -and $o -match '10 days of the free edition are over' -and -not (Test-Path "$g\Docs B\d.txt")) $o
 $last = @(node "$PSScriptRoot\log.mjs" "$d\onesync-log.db")[-1]; Write-Check 'the reason is in the log as well' ($last -match '10 days of the free edition are over') $last
 $o = Invoke-Cmd "--serve `"$g\Offered`" --port 48202"; Write-Check '--serve does not start either' ($LASTEXITCODE -eq 2 -and $o -match 'free edition are over') $o
+$o = Invoke-Cmd "--copy ""$g\Docs A"" ""$g\Once\free"""; Write-Check 'neither does --copy' ($LASTEXITCODE -eq 2 -and $o -match 'free edition are over' -and -not (Test-Path "$g\Once\free")) $o
 $o = Invoke-Cmd '--list'; Write-Check '--list still works' ($LASTEXITCODE -eq 0 -and $o -match 'My Documents') $o
 Remove-Item "$d\free-edition.txt"; $o = Invoke-Cmd '-s docs'; Write-Check 'deleting the record does not help' ($LASTEXITCODE -eq 2) $o
 $key = "$(& "$bin\onesync-keys.exe" --this-computer 2>$null)"

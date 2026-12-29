@@ -41,6 +41,7 @@ footer { margin-top: 48px; padding-top: 12px; border-top: 1px solid var(--line);
 <li><a href="#auto">Running automatically</a></li>
 <li><a href="#servers">Servers and other computers</a></li>
 <li><a href="#speed">Speed and safety of copying</a></li>
+<li><a href="#check">Checking files for damage</a></li>
 <li><a href="#cli">Command line</a></li>
 <li><a href="#options">Options and language</a></li>
 <li><a href="#settings">Settings and backup</a></li>
@@ -145,6 +146,16 @@ _ONESYNC\Versioning\Modified\2026-12-27_14-05-00\Reports\June.docx</code></pre>
 <p>If a job does not start, look at the log at the bottom of the window. It says what the job is waiting for, for example that automatic synchronization is paused.</p>
 <p>If an automatic job fails or needs a decision, a message appears next to the notification area. Details are in the log at the bottom of the window and under <b>Tools &gt; History</b>.</p>
 <p>To run a job without OneSync being open, choose <b>Create task</b> on the same page and set the times in Windows Task Scheduler. The job then runs without a window.</p>
+<h3 id="service">When nobody is logged on</h3>
+<p>Set up the <b>Windows service</b> under <b>Options &gt; General</b>. From then on, all automatic jobs also run when nobody is logged on, for example after the computer has restarted at night.</p>
+<ul>
+<li>Windows asks for administrator rights and then for your Windows password, which it needs to run a program in your name. OneSync does not store it. A PIN does not work.</li>
+<li>If you change your Windows password, the service cannot start any more. Choose <b>Remove</b>, then set it up again.</li>
+<li>The window shows what the service does, and you can stop and pause jobs as usual. If you close the window while a job is paused, the job goes on.</li>
+<li>Windows starts the service about two minutes after the other ones.</li>
+<li>Jobs that are set to run when OneSync is closed still belong to the window.</li>
+<li>The service can copy files that other programs have locked if your account is an administrator.</li>
+</ul>
 
 <h2 id="servers">Servers and other computers</h2>
 <p>A folder of a job can be on a server. Choose its kind in the list above the folder, then fill in the window that opens. <b>Test</b> shows whether OneSync can reach the folder.</p>
@@ -172,8 +183,22 @@ _ONESYNC\Versioning\Modified\2026-12-27_14-05-00\Reports\June.docx</code></pre>
 <li><b>Interruptions:</b> large files go on where they stopped, even after a crash or when the connection was lost. Until a file is complete, the old version stays in place.</li>
 <li><b>Changed large files:</b> on SFTP servers that support it, S3 and OneSync on another computer, only the changed parts are sent.</li>
 <li><b>Leaving something for others:</b> under <b>Options &gt; Transfers</b> you can limit the speed, all day or only at certain times.</li>
+<li><b>Several jobs:</b> jobs that use the same disk or file server take turns, so the first one is finished sooner. Jobs on different disks run at the same time. A job that waits shows <b>Waiting for its turn</b> and the name of the other job. A job that is paused or has a question holds up nobody. To start all jobs at once, turn off <b>Jobs on the same disk take turns</b> under <b>Options &gt; Transfers</b>. On a fast disk, all of them together may then be done sooner.</li>
+<li><b>Files that another program has locked,</b> such as the data file of a mail program: OneSync reads them from a shadow copy of the drive, as they were at that moment. Windows makes one only for administrators, so right-click OneSync and choose <b>Run as administrator</b>. Otherwise these files are skipped and copied next time. The same applies to files that are less than an hour old, because they are probably still being written. For a database, use its own backup as well: it is the only way to be sure that everything in it belongs together.</li>
 <li><b>Which way was chosen</b> is in the log if <b>Detail</b> is set to <b>Everything</b> under <b>Options &gt; Event log</b>.</li>
 </ul>
+
+<h2 id="check">Checking files for damage</h2>
+<p>To find out what has changed, OneSync compares the size and time of files. It does not notice when a disk damages a file, because both stay the same. <b>Job &gt; Check files</b> does: it reads all files that are the same in every folder and compares their contents. Nothing is changed. Because everything is read, this can take a long time.</p>
+<p>If the contents of a file differ, it appears in the list under <b>Conflicts</b>, and the log names it:</p>
+<ol>
+<li>Look at the remark on the file. If OneSync knows the contents from the last synchronization or check, it says in which folder they have changed. Otherwise it only says that they differ.</li>
+<li>Open both versions and find out which one is right.</li>
+<li>Click the middle column and choose the direction from the good version to the damaged one.</li>
+<li>Choose <b>Synchronize</b>. The version that is replaced is kept as an old version.</li>
+</ol>
+<div class="note">OneSync never repairs a file by itself. Some programs change files on purpose without a new time, for example encrypted containers. Then the changed version is the right one.</div>
+<p>A check now and then is worthwhile for files that you rarely open. For Windows Task Scheduler, use <code>onesync-cli --check "My job"</code>. If a disk has damaged files, replace it soon.</p>
 
 <h2 id="cli">Command line</h2>
 <p>Use <code>onesync-cli.exe</code> in scripts. It has no window and uses the settings for automatic mode. It never waits for an answer: whatever is set to ask stops the job instead.</p>
@@ -181,19 +206,38 @@ _ONESYNC\Versioning\Modified\2026-12-27_14-05-00\Reports\June.docx</code></pre>
 onesync-cli -a "My job"
 onesync-cli -s "My job","Second job"
 onesync-cli -sg Nightly
+onesync-cli --check "My job"
 onesync-cli --help</code></pre>
 <p><code>OneSync.exe</code> accepts the same options and shows its window. With <code>-e</code> it exits when the jobs are done:</p>
 <pre><code>OneSync.exe -s "My job" -m -e</code></pre>
-<p>Exit codes: 0 success, 1 at least one job had problems, 2 wrong options or settings.</p>
+<p>Without a name, <code>--check</code> checks all jobs.</p>
+<h3>Copying once, without a job</h3>
+<pre><code>onesync-cli --copy "D:\Photos" "E:\Backup\Photos"
+onesync-cli --copy "D:\Report.docx" "E:\Backup"</code></pre>
+<p>The first line copies everything in the folder <code>Photos</code> into the second folder, the other one a single file. The second path is always a folder. It is created if it does not exist.</p>
+<ul>
+<li>Files that are already the same are left out. Different ones are replaced, and the replaced version is kept as an old version. Nothing is deleted.</li>
+<li>If the copy was interrupted, use the same command again. It goes on where it stopped.</li>
+<li>Do not end a path in quotation marks with <code>\</code>, because Windows would then take both paths for one.</li>
+</ul>
+<h3>The Windows service</h3>
+<pre><code>onesync-cli --service install
+onesync-cli --service status
+onesync-cli --service stop
+onesync-cli --service start
+onesync-cli --service remove</code></pre>
+<p>Except for <code>status</code>, this needs a console that runs as administrator. <code>install</code> asks for your Windows password. With <code>--data-dir</code>, the service uses the settings in another folder. With <code>--account</code>, it runs with another account, which must be able to read these settings. Do not use <code>--account SYSTEM</code> if other people can change them, because their jobs and commands would then have all rights on the computer.</p>
+<p><code>onesync-cli --daemon</code> does the same work as the service until you end it. Only one of them can run with the same settings.</p>
+<p>Exit codes: 0 success, 1 at least one job had problems, a check found something, or the service is not set up, 2 wrong options or settings, or something else that keeps the command from working.</p>
 
 <h2 id="options">Options and language</h2>
 <p><b>Options</b> (<kbd>Ctrl+O</kbd>) has two parts. The pages under <b>Application</b> apply to the whole program. The pages under <b>Job</b> apply to the job that is selected above them. Settings that belong together are in one frame, and each has a short explanation below its name. If a setting is grey, switch on the checkbox above it first. To see what is behind the window, drag it by its title.</p>
 <div class="scroll"><table>
 <tr><th>Page</th><th>What you find there</th></tr>
-<tr><td>General</td><td>Language, start with Windows, closing the window, notifications</td></tr>
+<tr><td>General</td><td>Language, start with Windows, Windows service, closing the window, notifications</td></tr>
 <tr><td>User interface</td><td>Light or dark colors, how paths are shown</td></tr>
 <tr><td>Event log</td><td>How many messages the window shows, and how detailed they are</td></tr>
-<tr><td>Transfers</td><td>Speed limit, how files are copied</td></tr>
+<tr><td>Transfers</td><td>Speed limit, how files are copied, whether jobs take turns, locked files</td></tr>
 <tr><td>General actions</td><td>Commands before and after every job</td></tr>
 <tr><td>Jobs and groups</td><td>Order of the jobs, groups to start together</td></tr>
 <tr><td>Synchronization rules</td><td>Direction, deletions, comparing and copying</td></tr>
@@ -208,9 +252,9 @@ onesync-cli --help</code></pre>
 
 <h2 id="settings">Settings and backup</h2>
 <p>Settings are in <code>%APPDATA%\OneSync</code>. To carry OneSync on a USB drive, create a folder named <code>OneSyncData</code> next to the program, and it is used instead. Only the size and position of the window and temporary files stay on the computer, in folders named <code>app.onesync.desktop</code>.</p>
-<p>The event log keeps every message in the SQLite database <code>onesync-log.db</code> in the same folder. <b>View &gt; Open event log</b> shows all of them as text. The database has no size limit. To start a new one, exit OneSync and delete the file.</p>
+<p>The event log keeps every message in the SQLite database <code>onesync-log.db</code> in the same folder. <b>View &gt; Open event log</b> shows all of them as text. The database has no size limit. To start a new one, exit OneSync, stop the Windows service if you use it, and delete the file.</p>
 <p><b>File &gt; Export</b> saves a job or all settings to a file. Passwords are not included. Stored passwords are encrypted for your Windows account and cannot be used by others.</p>
-<p>Uninstalling keeps your settings, old versions and scheduled tasks. The option <b>Delete the application data</b> removes only the size and position of the window and temporary files. To remove everything, remove the tasks first, then uninstall with this option, then delete <code>%APPDATA%\OneSync</code>. A small entry in the registry remains, which says when the free edition was first started.</p>
+<p>Uninstalling removes the Windows service and keeps your settings, old versions and scheduled tasks. The option <b>Delete the application data</b> removes only the size and position of the window and temporary files. To remove everything, remove the tasks first, then uninstall with this option, then delete <code>%APPDATA%\OneSync</code>. A small entry in the registry remains, which says when the free edition was first started.</p>
 
 <h2 id="pro">Free edition and OneSync Pro</h2>
 <p>Without an activation key, OneSync works for <b>10 days</b> from its first start on a computer. The end of the menu bar shows how many are left. After that, OneSync no longer runs jobs, neither by hand nor automatically. Your files, jobs and settings stay as they are, and as soon as you activate OneSync Pro, everything goes on.</p>
@@ -242,7 +286,7 @@ onesync-cli --help</code></pre>
 <h2 id="limits">Limits</h2>
 <ul>
 <li>FTP is not supported, because it sends passwords and files without encryption. Google Drive, OneDrive, Dropbox and Azure are not available in this version.</li>
-<li>Files that another program has locked are reported and skipped. They are copied next time.</li>
+<li>Files that another program has locked are copied only if OneSync or its Windows service runs as administrator, and not from network folders. A job that starts <b>when files change</b> waits until they are closed. To copy them while they are in use, set a time or an interval as well.</li>
 <li>Symbolic links and junctions are not followed or copied.</li>
 <li>A renamed file is seen as one deleted and one new file.</li>
 <li>If the computer is switched off or OneSync is ended while copying, the old files stay intact. An unfinished copy, whose name ends in <code>.onesync-tmp</code>, is continued or removed at the next synchronization.</li>

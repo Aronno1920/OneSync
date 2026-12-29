@@ -15,6 +15,12 @@ use std::time::{Duration, Instant};
 pub struct ProcessLock(#[allow(dead_code)] File);
 
 impl ProcessLock {
+    /// Whether anybody has it, including this program.
+    pub fn is_held(dir: &Path, job: &str) -> bool {
+        // This has it itself for a moment, which `acquire` puts up with.
+        File::open(dir.join(format!("{job}.lock"))).is_ok_and(|f| matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock)))
+    }
+
     pub fn acquire(dir: &Path, job: &str) -> Result<Self> {
         fs::create_dir_all(dir).map_err(|e| Error::io(e, dir.display()))?;
         let path = dir.join(format!("{job}.lock"));
@@ -24,12 +30,14 @@ impl ProcessLock {
             .write(true)
             .open(&path)
             .map_err(|e| Error::io(e, path.display()))?;
-        match f.try_lock() {
-            Ok(()) => Ok(Self(f)),
-            Err(TryLockError::WouldBlock) => {
-                Err(Error::other(text!("error.other_process")))
+        let end = Instant::now() + Duration::from_millis(200);
+        loop {
+            match f.try_lock() {
+                Ok(()) => return Ok(Self(f)),
+                Err(TryLockError::WouldBlock) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+                Err(TryLockError::WouldBlock) => return Err(Error::other(text!("error.other_process"))),
+                Err(TryLockError::Error(e)) => return Err(Error::io(e, path.display())),
             }
-            Err(TryLockError::Error(e)) => Err(Error::io(e, path.display())),
         }
     }
 }
@@ -205,7 +213,23 @@ mod tests {
         let a = ProcessLock::acquire(d.path(), "j").unwrap();
         assert!(ProcessLock::acquire(d.path(), "j").is_err());
         assert!(ProcessLock::acquire(d.path(), "k").is_ok());
+        assert!(ProcessLock::is_held(d.path(), "j") && !ProcessLock::is_held(d.path(), "k"));
+        assert!(!ProcessLock::is_held(d.path(), "missing") && !d.path().join("missing.lock").exists());
         drop(a);
+        assert!(!ProcessLock::is_held(d.path(), "j"));
         assert!(ProcessLock::acquire(d.path(), "j").is_ok());
+    }
+
+    /// Somebody who only looks must not keep others from working.
+    #[test]
+    fn looking_does_not_get_in_the_way() {
+        let d = tempfile::tempdir().unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        std::thread::scope(|s| {
+            s.spawn(|| while Instant::now() < end { ProcessLock::is_held(d.path(), "j"); });
+            while Instant::now() < end {
+                ProcessLock::acquire(d.path(), "j").unwrap();
+            }
+        });
     }
 }

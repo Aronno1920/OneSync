@@ -9,17 +9,23 @@ use crate::error::{Error, Result};
 use crate::i18n::Text;
 use crate::model::{Job, Transfers, VersionPolicy};
 use crate::plan::{Action, Item, Progress, Rules};
+use crate::background::Borrowed;
+use crate::shadow::{self, Found, Shadows};
+use crate::storage::local::LocalStorage;
 use crate::storage::{self, ensure_unchanged, file_name, join, parent, Control, Entry, Folders, Kind, SharedStorage, Storage, TEMP_SUFFIX};
 use crate::text;
 use crate::transfer::adaptive::{Crew, Range};
 use crate::transfer::checkpoint::{Checkpoints, Partial};
 use crate::transfer::facts::{Machine, Place};
 use crate::transfer::select::{Route, LARGE, SMALL};
+use crate::transfer::sum::Sum;
 use crate::transfer::{settle, Buffers, Mover, Order, Staged, Trace};
 use crate::versioning::{Archive, Reason, Retired};
 use chrono::{DateTime, Local};
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// What to do after an operation failed.
@@ -48,6 +54,8 @@ pub trait Host: Sync {
     fn log(&self, text: Text);
     /// Something that only matters to somebody who wants to know everything.
     fn detail(&self, text: Text);
+    /// A shadow copy of a volume, made by another program because this one may not.
+    fn borrow_shadow(&self, volume: &str) -> Result<Option<std::result::Result<Borrowed, Text>>>;
 }
 
 #[derive(Default)]
@@ -72,6 +80,8 @@ pub struct Executor<'a> {
     pub partials: Vec<Partial>,
     pub started: DateTime<Local>,
     pub version: i64,
+    /// Folder for locks of this program.
+    pub locks: PathBuf,
 }
 
 impl Executor<'_> {
@@ -96,6 +106,8 @@ impl Executor<'_> {
             checkpoints: Checkpoints::new(self.db, &self.job.id, ids, self.partials.clone()),
             folders: self.roots.iter().map(|_| Folders::default()).collect(),
             book: &book,
+            shadows: Shadows::new(self.locks.clone()),
+            frozen: self.roots.iter().map(|_| OnceLock::new()).collect(),
         };
         std::thread::scope(|s| {
             s.spawn(|| book.keep());
@@ -131,16 +143,33 @@ struct Run<'r> {
     checkpoints: Checkpoints<'r>,
     folders: Vec<Folders>,
     book: &'r Book<'r>,
+    shadows: Shadows,
+    /// The folders in shadow copies, as far as they were needed.
+    frozen: Vec<OnceLock<Frozen>>,
+}
+
+/// A folder in a shadow copy, and the way from there to every folder.
+struct Frozen {
+    storage: LocalStorage,
+    routes: Vec<Route>,
 }
 
 /// What an item looks like on a root after it was copied there.
-pub type Written = (usize, String, Entry);
+pub struct Written {
+    pub root: usize,
+    pub rel: String,
+    pub entry: Entry,
+    /// Checksum of the contents, if it is known.
+    sum: Option<Sum>,
+}
 
 /// A complete copy of an item for one root.
 struct Copy<'r> {
     root: usize,
     to: String,
     staged: Staged<'r>,
+    /// Taken from a shadow copy, because a program keeps the original open.
+    frozen: bool,
 }
 
 /// An item whose copies are complete but not yet in their places.
@@ -419,7 +448,7 @@ impl<'r> Run<'r> {
                     None => self.x.ctl.check().and_then(|()| self.publish(item, c)),
                 };
                 match result {
-                    Ok((rel, entry)) => written.push((t, rel, entry)),
+                    Ok(w) => written.push(w),
                     Err(e) => {
                         failed = Some((t, e));
                         break;
@@ -457,7 +486,7 @@ impl<'r> Run<'r> {
         let (x, item) = (self.x, &self.items[i]);
         let mut failure: Option<Text> = None;
         for t in item.targets(&x.rules) {
-            if written.iter().any(|w| w.0 == t) {
+            if written.iter().any(|w| w.root == t) {
                 continue;
             }
             let mut attempt = 0;
@@ -469,7 +498,7 @@ impl<'r> Run<'r> {
                 };
                 let e = match result {
                     Ok(done) => {
-                        written.extend(done.map(|(rel, entry)| (t, rel, entry)));
+                        written.extend(done);
                         break;
                     }
                     Err(e) => e,
@@ -502,7 +531,7 @@ impl<'r> Run<'r> {
     }
 
     /// One attempt for one item on one root. Returns what a copy looks like there.
-    fn process(&'r self, item: &'r Item, t: usize, b: &mut Buffers) -> Result<Option<(String, Entry)>> {
+    fn process(&'r self, item: &'r Item, t: usize, b: &mut Buffers) -> Result<Option<Written>> {
         match item.action {
             Action::Nothing => Ok(None),
             Action::DeleteAll => self.delete(item, t).map(|()| None),
@@ -556,8 +585,8 @@ impl<'r> Run<'r> {
                 })
             })
             .collect();
-        recs.extend(written.iter().map(|(t, rel, entry)| NewRecord { root: &ids[*t].id, rel, entry }));
-        self.book.synced(&item.key, &recs);
+        recs.extend(written.iter().map(|w| NewRecord { root: &ids[w.root].id, rel: &w.rel, entry: &w.entry }));
+        self.book.synced(&item.key, &recs, written.iter().find_map(|w| w.sum));
     }
 
     // ------------------------------------------------------------ copying
@@ -606,6 +635,11 @@ impl<'r> Run<'r> {
         }
     }
 
+    /// Where to look up and remember how far a copy has come and what its parts look like.
+    fn trace<'a>(&'a self, item: &'a Item, s: usize, t: usize) -> Option<Trace<'a>> {
+        Some(Trace { checkpoints: &self.checkpoints, root: t, key: &item.key, source: &self.x.job.roots[s].id })
+    }
+
     /// Make a complete copy on root `t` that nobody notices yet.
     fn stage(&'r self, item: &'r Item, s: usize, t: usize, b: &mut Buffers) -> Result<Copy<'r>> {
         let (from, expected) = self.original(item, s)?;
@@ -621,23 +655,59 @@ impl<'r> Run<'r> {
         if !self.was_there(item, t, dir) {
             self.folders[t].make(dst, dir)?;
         }
-        let source = &self.x.job.roots[s].id;
-        let trace = Some(Trace { checkpoints: &self.checkpoints, root: t, key: &item.key, source });
-        let order = Order { from, expected, to: &to, trace };
-        let staged = match self.mover(s, t).stage(&order, b) {
+        let order = Order { from, expected, to: &to, trace: self.trace(item, s, t) };
+        let mover = self.mover(s, t);
+        let mut frozen = false;
+        let staged = match mover.stage(&order, b) {
             Err(Error::NotFound(_)) => {
                 // Somebody has deleted the folder in the meantime.
                 self.folders[t].forget(dir);
                 self.folders[t].make(dst, dir)?;
-                self.mover(s, t).stage(&order, b)?
+                mover.stage(&order, b)?
             }
+            // Nobody else knows the unfinished copy, so it is the original that is locked.
+            Err(Error::Locked(path)) => match self.frozen(from, s)? {
+                Some(f) => {
+                    let staged = Mover { src: &f.storage, route: &f.routes[t], ..mover }.stage(&order, b)?;
+                    self.x.host.log(text!("log.shadow_used", path = from));
+                    frozen = true;
+                    staged
+                }
+                None => return Err(Error::Locked(path)),
+            },
             other => other?,
         };
-        Ok(Copy { root: t, to, staged })
+        Ok(Copy { root: t, to, staged, frozen })
+    }
+
+    /// Folder `s` in a shadow copy, if that helps with a file in it that is locked. `None` means
+    /// that the file has to wait.
+    fn frozen(&'r self, rel: &str, s: usize) -> Result<Option<&'r Frozen>> {
+        let x = self.x;
+        let (Some(folder), Some(file)) = (x.roots[s].local_path(""), x.roots[s].local_path(rel)) else { return Ok(None) };
+        if !x.transfers.shadow || !shadow::is_settled(&file) {
+            return Ok(None);
+        }
+        if self.frozen[s].get().is_none() {
+            let storage = match self.shadows.find(&folder, x.ctl, &|volume| x.host.borrow_shadow(volume))? {
+                Found::Here(storage) => storage,
+                Found::Refused(why) => {
+                    x.host.log(text!("log.shadow_refused", path = x.roots[s].display(), error = why));
+                    return Ok(None);
+                }
+                Found::Nowhere => return Ok(None),
+            };
+            // It is on the same disk, but no longer on the same volume.
+            let from = |r: &Route| Place { clones: false, volume: String::new(), ..r.from.clone() };
+            let routes = self.routes[s].iter().map(|r| Route { from: from(r), ..r.clone() }).collect();
+            // Another thread may have been faster. Then both have found the same.
+            let _ = self.frozen[s].set(Frozen { storage, routes });
+        }
+        Ok(self.frozen[s].get())
     }
 
     /// Put a copy in its place, after saving what was there before.
-    fn publish(&'r self, item: &Item, c: Copy<'r>) -> Result<(String, Entry)> {
+    fn publish(&'r self, item: &Item, c: Copy<'r>) -> Result<Written> {
         let Action::CopyFrom(s) = item.action else { return Err(Error::Cancelled) };
         let (x, dst, t) = (self.x, &*self.x.roots[c.root], c.root);
         let (from, expected) = self.original(item, s)?;
@@ -653,13 +723,18 @@ impl<'r> Run<'r> {
                 retired = Some(archive.retire(dst, &c.to, old, x.ctl, &self.folders[t])?);
             }
         }
-        let order = Order { from, expected, to: &c.to, trace: None };
+        let order = Order { from, expected, to: &c.to, trace: self.trace(item, s, t) };
         let stays = matches!(retired, Some(Retired::InPlace | Retired::CopiedTo(_)));
         let over = item.sides[t].entry.as_ref().filter(|_| stays);
+        let sum = c.staged.sum();
         match self.mover(s, t).publish(c.staged, &order, over) {
             Ok(entry) => {
                 x.host.copied((s, from), (t, &c.to));
-                Ok((c.to, entry))
+                if c.frozen {
+                    // Without this, changes are noticed only once the program closes the file.
+                    let _ = x.db.add_open_file(&x.job.id, &x.job.roots[s].id, &item.key);
+                }
+                Ok(Written { root: t, rel: c.to, entry, sum })
             }
             Err(e) => {
                 match &retired {
@@ -677,7 +752,7 @@ impl<'r> Run<'r> {
         }
     }
 
-    fn copy_folder(&self, item: &Item, from: &str, expected: &Entry, s: usize, t: usize) -> Result<(String, Entry)> {
+    fn copy_folder(&self, item: &Item, from: &str, expected: &Entry, s: usize, t: usize) -> Result<Written> {
         let (src, dst, to) = (&*self.x.roots[s], &*self.x.roots[t], self.path(item, t)?);
         let old = item.sides[t].entry.as_ref();
         ensure_unchanged(src, from, Some(expected))?;
@@ -695,7 +770,7 @@ impl<'r> Run<'r> {
         if entry.kind != Kind::Folder {
             return Err(Error::other(text!("error.copy_incomplete", path = to)));
         }
-        Ok((to, entry))
+        Ok(Written { root: t, rel: to, entry, sum: None })
     }
 
     // ------------------------------------------------------------ deleting

@@ -5,14 +5,25 @@ use crate::i18n::Text;
 use crate::plan::{Record, Records};
 use crate::storage::{Control, Entry, Kind};
 use crate::transfer::checkpoint::{Partial, Parts};
+use crate::transfer::sum::Sum;
 use parking_lot::{Condvar, Mutex};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
 pub struct Db {
     conn: Mutex<Connection>,
+}
+
+/// What a window asks the program in the background to do, see `background`.
+pub struct Request {
+    pub id: i64,
+    pub what: String,
+    pub about: String,
+    /// Name of a lock that the window holds as long as it wants this. May be empty.
+    pub lock: String,
 }
 
 /// New record of one root for one item.
@@ -30,6 +41,8 @@ pub struct RunRecord {
     pub started: i64,
     pub finished: i64,
     pub automatic: bool,
+    /// Files were only read and compared.
+    pub checked: bool,
     pub success: bool,
     pub summary: Text,
     pub files_processed: u64,
@@ -73,9 +86,27 @@ CREATE TABLE IF NOT EXISTS parts(
     size INTEGER NOT NULL, mtime INTEGER NOT NULL, tag TEXT,
     part INTEGER NOT NULL, hashes BLOB NOT NULL,
     PRIMARY KEY(job, root, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sums(
+    job TEXT NOT NULL, key TEXT NOT NULL, version INTEGER NOT NULL,
+    part INTEGER NOT NULL, hash BLOB NOT NULL,
+    PRIMARY KEY(job, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS open_files(
+    job TEXT NOT NULL, key TEXT NOT NULL, root TEXT NOT NULL,
+    PRIMARY KEY(job, key, root)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS live(job TEXT PRIMARY KEY, status TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS requests(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, what TEXT NOT NULL, about TEXT NOT NULL,
+    lock TEXT NOT NULL, answer TEXT);
 ";
 
+/// Columns that were added later: the table, the column and what it is.
+const ADDED: [(&str, &str, &str); 1] = [("runs", "checked", "INTEGER NOT NULL DEFAULT 0")];
+
 const STORE: &str = "INSERT OR REPLACE INTO state VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
+const STORE_SUM: &str = "INSERT OR REPLACE INTO sums VALUES(?1,?2,?3,?4,?5)";
+const FORGET_OPEN: &str = "DELETE FROM open_files WHERE job=?1 AND key=?2";
+/// Whenever records change without a new checksum. Numbers of versions can be used again.
+const FORGET_SUM: &str = "DELETE FROM sums WHERE job=?1 AND key=?2";
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
@@ -86,6 +117,12 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
+        for (table, column, what) in ADDED {
+            let there = conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?.exists([table, column])?;
+            if !there {
+                conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {what}"))?;
+            }
+        }
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -187,6 +224,7 @@ impl Db {
             tx.execute("DELETE FROM state WHERE job=?1 AND root=?2", params![job, root])?;
             tx.execute("DELETE FROM partial WHERE job=?1 AND root=?2", params![job, root])?;
             tx.execute("DELETE FROM parts WHERE job=?1 AND root=?2", params![job, root])?;
+            tx.execute("DELETE FROM open_files WHERE job=?1 AND root=?2", params![job, root])?;
             tx.execute("INSERT OR REPLACE INTO roots VALUES(?1,?2,?3)", params![job, root, identity])?;
         }
         tx.commit()?;
@@ -213,7 +251,9 @@ impl Db {
         let tx = conn.transaction()?;
         {
             let mut q = tx.prepare_cached(STORE)?;
+            let mut unknown = tx.prepare_cached(FORGET_SUM)?;
             for (key, records) in items {
+                unknown.execute(params![job, key])?;
                 for r in records {
                     q.execute(params![
                         job,
@@ -239,12 +279,25 @@ impl Db {
         {
             let mut q = tx.prepare_cached("DELETE FROM state WHERE job=?1 AND key=?2")?;
             let mut p = tx.prepare_cached("DELETE FROM parts WHERE job=?1 AND key=?2")?;
+            let mut s = tx.prepare_cached(FORGET_SUM)?;
+            let mut o = tx.prepare_cached(FORGET_OPEN)?;
             for k in keys {
                 q.execute(params![job, k])?;
                 p.execute(params![job, k])?;
+                s.execute(params![job, k])?;
+                o.execute(params![job, k])?;
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Forget what a job knows about its files, but not how far an unfinished transfer has come.
+    pub fn forget_records(&self, job: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        for table in ["state", "parts", "sums", "open_files"] {
+            conn.execute(&format!("DELETE FROM {table} WHERE job=?1"), [job])?;
+        }
         Ok(())
     }
 
@@ -254,6 +307,55 @@ impl Db {
         conn.execute("DELETE FROM roots WHERE job=?1", [job])?;
         conn.execute("DELETE FROM partial WHERE job=?1", [job])?;
         conn.execute("DELETE FROM parts WHERE job=?1", [job])?;
+        conn.execute("DELETE FROM sums WHERE job=?1", [job])?;
+        conn.execute("DELETE FROM open_files WHERE job=?1", [job])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ checksums
+
+    /// The checksums of files, each with the version it belongs to.
+    pub fn sums(&self, job: &str) -> Result<HashMap<String, (i64, Sum)>> {
+        let conn = self.conn.lock();
+        let mut q = conn.prepare("SELECT key,version,part,hash FROM sums WHERE job=?1")?;
+        let mut rows = q.query([job])?;
+        let mut out = HashMap::new();
+        while let Some(r) = rows.next()? {
+            let hash: Vec<u8> = r.get(3)?;
+            if let Ok(hash) = blake3::Hash::from_slice(&hash) {
+                out.insert(r.get(0)?, (r.get(1)?, Sum { part: r.get::<_, i64>(2)? as u64, hash }));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remember checksums of versions that are recorded already.
+    pub fn save_sums(&self, job: &str, sums: &[(String, i64, Sum)]) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut q = tx.prepare_cached(STORE_SUM)?;
+            for (key, version, sum) in sums {
+                q.execute(params![job, key, version, sum.part as i64, sum.hash.as_bytes()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ files that are kept open
+
+    /// Files that a program had locked when they were copied, as root and key. Until it closes
+    /// them, listings show an old size and time.
+    pub fn open_files(&self, job: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock();
+        let mut q = conn.prepare("SELECT root,key FROM open_files WHERE job=?1")?;
+        let rows = q.query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_open_file(&self, job: &str, root: &str, key: &str) -> Result<()> {
+        self.conn.lock().execute("INSERT OR IGNORE INTO open_files VALUES(?1,?2,?3)", params![job, key, root])?;
         Ok(())
     }
 
@@ -314,13 +416,76 @@ impl Db {
         Ok(())
     }
 
+    /// The parts of a file are not what they were, on whichever side.
+    pub fn forget_parts(&self, job: &str, key: &str) -> Result<()> {
+        self.conn.lock().execute("DELETE FROM parts WHERE job=?1 AND key=?2", params![job, key])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ work in the background
+
+    /// What the jobs of the program in the background are doing, as it was written down last.
+    pub fn live(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock();
+        let mut q = conn.prepare_cached("SELECT job,status FROM live")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_live(&self, all: &HashMap<String, String>) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM live", [])?;
+        for (job, status) in all {
+            tx.execute("INSERT INTO live VALUES(?1,?2)", [job, status])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn add_request(&self, what: &str, about: &str, lock: &str) -> Result<i64> {
+        let conn = self.conn.lock();
+        conn.execute("INSERT INTO requests(what,about,lock) VALUES(?1,?2,?3)", [what, about, lock])?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// The oldest one first.
+    pub fn requests(&self) -> Result<Vec<Request>> {
+        let conn = self.conn.lock();
+        let mut q = conn.prepare_cached("SELECT id,what,about,lock FROM requests ORDER BY id")?;
+        let rows = q.query_map([], |r| Ok(Request { id: r.get(0)?, what: r.get(1)?, about: r.get(2)?, lock: r.get(3)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn answer(&self, request: i64, answer: &str) -> Result<()> {
+        self.conn.lock().execute("UPDATE requests SET answer=?2 WHERE id=?1", params![request, answer])?;
+        Ok(())
+    }
+
+    /// The outer `None` means that the request is gone, so that nobody will answer it.
+    pub fn answer_to(&self, request: i64) -> Result<Option<Option<String>>> {
+        let conn = self.conn.lock();
+        Ok(conn.query_row("SELECT answer FROM requests WHERE id=?1", [request], |r| r.get(0)).optional()?)
+    }
+
+    pub fn remove_request(&self, request: i64) -> Result<()> {
+        self.conn.lock().execute("DELETE FROM requests WHERE id=?1", [request])?;
+        Ok(())
+    }
+
+    /// Forget everything about work in the background, before it begins and after it has ended.
+    pub fn clear_background(&self) -> Result<()> {
+        self.conn.lock().execute_batch("BEGIN; DELETE FROM live; DELETE FROM requests; COMMIT")?;
+        Ok(())
+    }
+
     // ------------------------------------------------------------ history
 
     pub fn add_run(&self, r: &RunRecord) -> Result<()> {
         self.conn.lock().execute(
             "INSERT INTO runs(job,job_name,started,finished,automatic,success,summary,
-             files_processed,files_copied,bytes_processed,bytes_copied)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+             files_processed,files_copied,bytes_processed,bytes_copied,checked)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 r.job,
                 r.job_name,
@@ -332,7 +497,8 @@ impl Db {
                 r.files_processed as i64,
                 r.files_copied as i64,
                 r.bytes_processed as i64,
-                r.bytes_copied as i64
+                r.bytes_copied as i64,
+                r.checked
             ],
         )?;
         Ok(())
@@ -343,7 +509,7 @@ impl Db {
         let conn = self.conn.lock();
         let mut q = conn.prepare(
             "SELECT job,job_name,started,finished,automatic,success,summary,
-             files_processed,files_copied,bytes_processed,bytes_copied
+             files_processed,files_copied,bytes_processed,bytes_copied,checked
              FROM runs WHERE ?1 IS NULL OR job=?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = q.query_map(params![job, limit as i64], |r| {
@@ -359,6 +525,7 @@ impl Db {
                 files_copied: r.get::<_, i64>(8)? as u64,
                 bytes_processed: r.get::<_, i64>(9)? as u64,
                 bytes_copied: r.get::<_, i64>(10)? as u64,
+                checked: r.get(11)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -366,7 +533,7 @@ impl Db {
 
     pub fn last_success(&self, job: &str) -> Result<Option<i64>> {
         Ok(self.conn.lock().query_row(
-            "SELECT MAX(finished) FROM runs WHERE job=?1 AND success=1",
+            "SELECT MAX(finished) FROM runs WHERE job=?1 AND success=1 AND checked=0",
             [job],
             |r| r.get(0),
         )?)
@@ -375,7 +542,7 @@ impl Db {
     pub fn totals_since(&self, since: i64) -> Result<Totals> {
         Ok(self.conn.lock().query_row(
             "SELECT COUNT(*),COALESCE(SUM(files_processed),0),COALESCE(SUM(files_copied),0),
-             COALESCE(SUM(bytes_processed),0),COALESCE(SUM(bytes_copied),0) FROM runs WHERE started>=?1",
+             COALESCE(SUM(bytes_processed),0),COALESCE(SUM(bytes_copied),0) FROM runs WHERE started>=?1 AND checked=0",
             [since],
             |r| {
                 Ok(Totals {
@@ -392,8 +559,9 @@ impl Db {
 
 /// What happened to an item, to be written down.
 enum Note {
-    /// It is now the same on the folders with these IDs, where it has these paths.
-    Synced(String, Vec<(String, String, Entry)>),
+    /// It is now the same on the folders with these IDs, where it has these paths. The checksum
+    /// of its contents may be known.
+    Synced(String, Vec<(String, String, Entry)>, Option<Sum>),
     /// It is gone everywhere.
     Gone(String),
 }
@@ -436,9 +604,9 @@ impl<'a> Book<'a> {
         }
     }
 
-    pub fn synced(&self, key: &str, records: &[NewRecord]) {
+    pub fn synced(&self, key: &str, records: &[NewRecord], sum: Option<Sum>) {
         let own = records.iter().map(|r| (r.root.to_string(), r.rel.to_string(), r.entry.clone())).collect();
-        self.add(Note::Synced(key.to_string(), own));
+        self.add(Note::Synced(key.to_string(), own, sum));
     }
 
     pub fn gone(&self, key: &str) {
@@ -499,9 +667,16 @@ impl Db {
         {
             let mut store = tx.prepare_cached(STORE)?;
             let mut forget = tx.prepare_cached("DELETE FROM state WHERE job=?1 AND key=?2")?;
+            let mut known = tx.prepare_cached(STORE_SUM)?;
+            let mut unknown = tx.prepare_cached(FORGET_SUM)?;
+            let mut closed = tx.prepare_cached(FORGET_OPEN)?;
             for n in notes {
                 match n {
-                    Note::Synced(key, records) => {
+                    Note::Synced(key, records, sum) => {
+                        match sum {
+                            Some(s) => known.execute(params![job, key, version, s.part as i64, s.hash.as_bytes()])?,
+                            None => unknown.execute(params![job, key])?,
+                        };
                         for (root, rel, e) in records {
                             let folder = e.kind == Kind::Folder;
                             store.execute(params![job, key, root, rel, folder, e.size as i64, e.mtime, e.tag, version])?;
@@ -509,6 +684,8 @@ impl Db {
                     }
                     Note::Gone(key) => {
                         forget.execute(params![job, key])?;
+                        unknown.execute(params![job, key])?;
+                        closed.execute(params![job, key])?;
                     }
                 }
             }
@@ -560,6 +737,85 @@ mod tests {
         assert!(db.load("j", &ids("A2")).unwrap().is_empty());
     }
 
+    /// Numbers of versions are used again after the newest records are gone. An old checksum
+    /// must not survive that, or it would call a good file damaged.
+    #[test]
+    fn checksums_go_with_the_records_they_belong_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("s.db")).unwrap();
+        let e = Entry { name: "x".into(), kind: Kind::File, size: 5, mtime: 7, attrs: 0, tag: None };
+        let (sum, ctl) = (Sum { part: 4096, hash: blake3::hash(b"x") }, Control::default());
+        let synced = |sum| {
+            let book = Book::new(&db, "j", 3, &ctl);
+            book.synced("x", &[NewRecord { root: "r1", rel: "x", entry: &e }], sum);
+            book.close().unwrap();
+            db.sums("j").unwrap().remove("x")
+        };
+        assert_eq!(synced(Some(sum)), Some((3, sum)));
+        assert_eq!(synced(None), None);
+        for how in 0..4 {
+            assert_eq!(synced(Some(sum)), Some((3, sum)));
+            match how {
+                0 => db.forget("j", ["x"].into_iter()).unwrap(),
+                1 => db.remove_job("j").unwrap(),
+                2 => db.store_many("j", 3, std::iter::once(("x", &[NewRecord { root: "r1", rel: "x", entry: &e }][..]))).unwrap(),
+                _ => {
+                    let book = Book::new(&db, "j", 3, &ctl);
+                    book.gone("x");
+                    book.close().unwrap();
+                }
+            }
+            assert!(db.sums("j").unwrap().is_empty(), "{how}");
+        }
+        db.save_sums("j", &[("y".into(), 9, Sum::whole(sum.hash))]).unwrap();
+        assert_eq!(db.sums("j").unwrap()["y"], (9, Sum::whole(sum.hash)));
+    }
+
+    #[test]
+    fn open_files_are_remembered_as_long_as_the_job_knows_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("s.db")).unwrap();
+        let ctl = Control::default();
+        for how in 0..5 {
+            db.bind_roots("j", &[("r1".into(), "A".into())]).unwrap();
+            db.add_open_file("j", "r1", "x").unwrap();
+            db.add_open_file("j", "r1", "x").unwrap();
+            assert_eq!(db.open_files("j").unwrap(), [("r1".to_string(), "x".to_string())]);
+            assert!(db.open_files("other").unwrap().is_empty());
+            match how {
+                0 => db.forget("j", ["x"].into_iter()).unwrap(),
+                1 => db.remove_job("j").unwrap(),
+                2 => db.forget_records("j").unwrap(),
+                3 => db.bind_roots("j", &[("r1".into(), "B".into())]).unwrap(),
+                _ => {
+                    let book = Book::new(&db, "j", 3, &ctl);
+                    book.gone("x");
+                    book.close().unwrap();
+                }
+            }
+            assert!(db.open_files("j").unwrap().is_empty(), "{how}");
+        }
+    }
+
+    /// The database of an earlier version of the program.
+    #[test]
+    fn a_database_without_the_new_columns_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        let run = RunRecord { job: "j".into(), started: 1, finished: 2, success: true, ..Default::default() };
+        Db::open(&path).unwrap().add_run(&run).unwrap();
+        Connection::open(&path).unwrap().execute_batch("ALTER TABLE runs DROP COLUMN checked; DROP TABLE sums").unwrap();
+        for _ in 0..2 {
+            let db = Db::open(&path).unwrap();
+            assert!(!db.runs(None, 1).unwrap()[0].checked);
+            assert_eq!(db.last_success("j").unwrap(), Some(2));
+            assert!(db.sums("j").unwrap().is_empty());
+        }
+        let db = Db::open(&path).unwrap();
+        db.add_run(&RunRecord { checked: true, finished: 9, ..run }).unwrap();
+        assert_eq!((db.last_success("j").unwrap(), db.totals_since(0).unwrap().runs), (Some(2), 1), "a check is no synchronization");
+    }
+
     #[test]
     fn records_are_written_in_groups_and_errors_are_not_lost() {
         let dir = tempfile::tempdir().unwrap();
@@ -573,7 +829,7 @@ mod tests {
             s.spawn(|| book.keep());
             for n in 0..5000 {
                 let rel = format!("f{n}");
-                book.synced(&rel, &[NewRecord { root: "r1", rel: &rel, entry: &e }]);
+                book.synced(&rel, &[NewRecord { root: "r1", rel: &rel, entry: &e }], None);
             }
             // Later notes win over earlier ones.
             book.gone("f0");
@@ -589,7 +845,7 @@ mod tests {
 
         db.conn.lock().execute_batch("CREATE TRIGGER t BEFORE INSERT ON state BEGIN SELECT RAISE(ABORT, 'full'); END").unwrap();
         let book = Book::new(&db, "j", 2, &ctl);
-        book.synced("y", &[NewRecord { root: "r1", rel: "y", entry: &e }]);
+        book.synced("y", &[NewRecord { root: "r1", rel: "y", entry: &e }], None);
         assert!(book.close().unwrap_err().to_string().contains("full"));
         assert!(ctl.is_cancelled(), "the others have to stop too");
     }

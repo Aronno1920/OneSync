@@ -412,11 +412,35 @@ const commands = (a) => [
   group('actions.variables', terms(VARIABLES.map(([k, v]) => [k, t(`variable.${v}`)]))),
 ];
 
+/** The Windows service. No setting: whatever is chosen here happens at once. */
+function serviceGroup() {
+  const row = h('div', { class: 'button-row' });
+  const box = group('general.service', row);
+  box.hidden = true;
+  const act = (action) => button(t(action === 'stop' ? 'action.stop' : `service.${action}`), async () => {
+    row.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    await call('change_service', { action });
+    draw();
+  });
+  const draw = async () => {
+    const s = await call('service_state');
+    // Other systems have no such services.
+    box.hidden = !s;
+    if (!s) return;
+    const actions = { missing: ['install'], stopped: ['start', 'remove'], running: ['stop', 'remove'] }[s.state] || [];
+    row.replaceChildren(h('span', { class: s.state === 'running' ? 'good' : 'dim', role: 'status' }, t(`service.state.${s.state}`, { account: s.account, folder: s.folder })), ...actions.map(act));
+    if (['starting', 'stopping'].includes(s.state)) setTimeout(() => row.isConnected && draw(), 1000);
+  };
+  draw();
+  return box;
+}
+
 const APP_PAGES = {
   general: ({ s }) => [
     group('general.localization',
       setting('general.language', select(s, 'language', [['system', t('general.language.system')], ...languages()]))),
     group('general.startup', toggle('general.start_at_logon', s, 'start_at_logon')),
+    serviceGroup(),
     group('general.program', toggle('general.close_to_tray', s, 'close_to_tray'), toggle('general.explorer_menu', s, 'explorer_menu')),
     group('general.notifications', toggle('general.notify_failure', s, 'notify_failure'), toggle('general.notify_success', s, 'notify_success')),
   ],
@@ -459,6 +483,8 @@ function transfersPage(x) {
       setting('transfers.files', select(x, 'files', amounts([1, 2, 4, 8, 16, 32]))),
       setting('transfers.parts', select(x, 'parts', amounts([1, 2, 4, 8, 16]))),
       setting('transfers.part_mb', select(x, 'part_mb', amounts([1, 4, 8, 16, 32, 64], (n) => `${n} ${t('unit.mb')}`)))),
+    group('transfers.jobs', toggle('transfers.queue', x, 'queue')),
+    group('transfers.locked', toggle('transfers.shadow', x, 'shadow')),
     group('transfers.more', toggle('transfers.resume', x, 'resume'), toggle('transfers.clone', x, 'clone'),
       setting('transfers.cache', select(x, 'cache', [['automatic', t('transfers.automatic')], ['use', t('transfers.cache.use')], ['around', t('transfers.cache.around')]]))),
   ];

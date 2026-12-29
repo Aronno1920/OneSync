@@ -2,15 +2,17 @@
 
 use crate::platform;
 use onesync_core::activation;
+use onesync_core::background;
 use onesync_core::config::Export;
 use onesync_core::db::{RunRecord, Totals};
 use onesync_core::edition::{Edition, DAYS};
 use onesync_core::filter::{self, Trial};
 use onesync_core::i18n::{self, Text};
-use onesync_core::engine::{Engine, NeverSync, Overview, Page, Status, ViewKey};
+use onesync_core::engine::{Engine, NeverSync, Overview, Page, ViewKey};
 use onesync_core::log::Line;
 use onesync_core::model::{new_id, AppSettings, Filter, Group, Job, Location, LogLevel, Profile};
 use onesync_core::plan::Action;
+use onesync_core::service;
 use onesync_core::session::{Choice, Goal};
 use onesync_core::storage::{self, local::Drive, Kind};
 use onesync_core::{text, Error};
@@ -262,6 +264,12 @@ pub fn start(eng: Eng, job: String, sync: bool) -> Reply<()> {
     eng.start(&job, goal(sync), false).map(|_| ()).map_err(told)
 }
 
+/// Read the files of a job and compare their contents.
+#[tauri::command(async)]
+pub fn check(eng: Eng, job: String) -> Reply<()> {
+    eng.start(&job, Goal::Check, false).map(|_| ()).map_err(told)
+}
+
 /// Start several jobs. Returns what kept some of them from starting.
 #[tauri::command(async)]
 pub fn start_many(eng: Eng, jobs: Vec<String>, sync: bool) -> Vec<String> {
@@ -274,18 +282,18 @@ pub fn start_many(eng: Eng, jobs: Vec<String>, sync: bool) -> Vec<String> {
 }
 
 #[tauri::command(async)]
-pub fn stop(eng: Eng, job: String) {
-    eng.stop(&job)
+pub fn stop(eng: Eng, job: String) -> Reply<()> {
+    background::stop(&eng, &job).map_err(told)
 }
 
 #[tauri::command(async)]
-pub fn stop_all(eng: Eng) {
-    eng.stop_all()
+pub fn stop_all(eng: Eng) -> Reply<()> {
+    background::stop_all(&eng).map_err(told)
 }
 
 #[tauri::command(async)]
-pub fn pause(eng: Eng, job: String, on: bool) {
-    eng.pause(&job, on)
+pub fn pause(eng: Eng, job: String, on: bool) -> Reply<()> {
+    background::pause(&eng, &job, on).map_err(told)
 }
 
 #[tauri::command(async)]
@@ -301,8 +309,8 @@ pub fn answer(eng: Eng, job: String, message: u64, choice: Choice, for_all: bool
 // ---------------------------------------------------------------- views
 
 #[tauri::command(async)]
-pub fn status_all(eng: Eng) -> Vec<Status> {
-    eng.profile().jobs.iter().map(|j| eng.status(&j.id)).collect()
+pub fn status_all(eng: Eng) -> Vec<serde_json::Value> {
+    background::status_all(&eng)
 }
 
 #[tauri::command(async)]
@@ -471,6 +479,37 @@ pub fn set_task(eng: Eng, job: String, on: bool) -> Reply<()> {
 #[tauri::command(async)]
 pub fn open_task_scheduler() -> Reply<()> {
     platform::open_task_scheduler()
+}
+
+// ---------------------------------------------------------------- Windows service
+
+#[derive(Serialize)]
+pub struct Service {
+    /// `missing`, a state of the service, or `other` if it is not for this program and folder.
+    state: serde_json::Value,
+    account: String,
+    folder: String,
+}
+
+/// `None` if this system has no such services.
+#[tauri::command(async)]
+pub fn service_state(eng: Eng) -> Reply<Option<Service>> {
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    let Some(s) = service::installed().map_err(told)? else {
+        return Ok(Some(Service { state: "missing".into(), account: String::new(), folder: String::new() }));
+    };
+    let other = s.is_other(&platform::console_program()?, Some(&eng.dir));
+    let state = if other { "other".into() } else { serde_json::to_value(s.state).unwrap_or_default() };
+    Ok(Some(Service { state, account: s.account, folder: s.folder.display().to_string() }))
+}
+
+/// `install`, `remove`, `start` or `stop`. Windows asks for administrator rights. The program that
+/// gets them tells the user itself what went wrong.
+#[tauri::command(async)]
+pub fn change_service(eng: Eng, action: String) -> Reply<()> {
+    platform::change_service(&action, &eng.dir.0)
 }
 
 #[tauri::command]

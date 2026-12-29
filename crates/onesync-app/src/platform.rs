@@ -12,6 +12,13 @@ fn program() -> Reply<PathBuf> {
     std::env::current_exe().map_err(|e| e.to_string())
 }
 
+/// The one for tasks and for the service.
+#[cfg(windows)]
+pub fn console_program() -> Reply<PathBuf> {
+    let exe = program()?.with_file_name("onesync-cli.exe");
+    if exe.exists() { Ok(exe) } else { Err(text!("error.program_missing", path = exe.display().to_string()).to_string()) }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -245,10 +252,7 @@ mod imp {
     /// Create a task without a trigger; the user sets the times in Task Scheduler. The job is
     /// named by its ID, so renaming it does not break the task.
     pub fn create_task(job: &Job, data_dir: &Path) -> Reply<()> {
-        let exe = program()?.with_file_name("onesync-cli.exe");
-        if !exe.exists() {
-            return Err(text!("error.program_missing", path = exe.display().to_string()).to_string());
-        }
+        let exe = console_program()?;
         let esc = |s: &str| {
             s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
         };
@@ -281,6 +285,59 @@ mod imp {
 
     pub fn open_task_scheduler() -> Reply<()> {
         Command::new("mmc.exe").arg("taskschd.msc").spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Let the console program do it with administrator rights, and wait for that. It shows
+    /// problems itself. Nothing happens if the user refuses.
+    pub fn change_service(action: &str, data_dir: &Path) -> Reply<()> {
+        let program = console_program()?;
+        let folder = data_dir.display().to_string();
+        // A backslash in front of the quotation mark would belong to that.
+        let end = if folder.ends_with('\\') { "\\" } else { "" };
+        let mut arguments = format!("--service {action} --ask --data-dir \"{folder}{end}\"");
+        if action == "install" {
+            // Whoever enters an administrator password may be somebody else.
+            let account = onesync_core::service::current_account().map_err(|e| e.to_string())?;
+            arguments += &format!(" --account \"{account}\"");
+        }
+        // Windows may load anything into the thread that asks for it, so it gets one of its own.
+        std::thread::spawn(move || run_as_administrator(&program, &arguments)).join().unwrap_or(Ok(()))
+    }
+
+    fn run_as_administrator(program: &Path, arguments: &str) -> Reply<()> {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
+        use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+        use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+        let (verb, file, arguments) = (wide("runas"), wide(&program.display().to_string()), wide(arguments));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: verb.as_ptr(),
+            lpFile: file.as_ptr(),
+            lpParameters: arguments.as_ptr(),
+            nShow: SW_HIDE,
+            ..Default::default()
+        };
+        // SAFETY: strings are null-terminated and outlive the call, the structure states its size,
+        // and the handle of the process belongs to this function.
+        unsafe {
+            let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+            let started = ShellExecuteExW(&mut info) != 0;
+            let error = GetLastError();
+            if started && !info.hProcess.is_null() {
+                WaitForSingleObject(info.hProcess, INFINITE);
+                CloseHandle(info.hProcess);
+            }
+            if com {
+                CoUninitialize();
+            }
+            match started || error == ERROR_CANCELLED {
+                true => Ok(()),
+                false => Err(std::io::Error::from_raw_os_error(error as i32).to_string()),
+            }
+        }
     }
 }
 
@@ -354,6 +411,12 @@ mod imp {
         unavailable()
     }
     pub fn open_task_scheduler() -> Reply<()> {
+        unavailable()
+    }
+    pub fn console_program() -> Reply<PathBuf> {
+        unavailable()
+    }
+    pub fn change_service(_action: &str, _data: &Path) -> Reply<()> {
         unavailable()
     }
 }

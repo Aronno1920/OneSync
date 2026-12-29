@@ -6,6 +6,7 @@ mod platform;
 mod splash;
 mod window;
 
+use onesync_core::background;
 use onesync_core::cli::{self, Options};
 use onesync_core::config::DataDir;
 use onesync_core::edition;
@@ -166,6 +167,9 @@ fn apply(app: &AppHandle, eng: &Arc<Engine>, o: &Options) -> onesync_core::Resul
     for j in o.jobs_to_analyze(eng)? {
         runs.push(eng.start(&j.id, Goal::Analyze, automatic)?);
     }
+    for j in o.jobs_to_check(eng)? {
+        runs.push(eng.start(&j.id, Goal::Check, automatic)?);
+    }
     for j in o.jobs_to_synchronize(eng)? {
         runs.push(eng.start(&j.id, Goal::Synchronize, automatic)?);
     }
@@ -297,6 +301,7 @@ fn main() {
             commands::reorder_jobs,
             commands::save_groups,
             commands::start,
+            commands::check,
             commands::start_many,
             commands::stop,
             commands::stop_all,
@@ -324,6 +329,8 @@ fn main() {
             commands::task_exists,
             commands::set_task,
             commands::open_task_scheduler,
+            commands::service_state,
+            commands::change_service,
             commands::hide_window,
             commands::color_window,
             commands::exit_app,
@@ -448,7 +455,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                         }
                     }
                 }
-                "stop" => eng.stop_all(),
+                "stop" => {
+                    if let Err(e) = background::stop_all(&eng) {
+                        eng.log.add(LogLevel::Error, e);
+                    }
+                }
                 "pause" => eng.pause_all(true),
                 "resume" => eng.pause_all(false),
                 "exit" if eng.any_active() => {
