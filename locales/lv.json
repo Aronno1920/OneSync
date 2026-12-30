@@ -36,6 +36,8 @@
   "activity.deleting": "Dzēš {path}",
   "activity.waiting_for_lock": "Gaida citus datorus",
   "activity.queued": "Gaida uzdevumu “{name}”, kas izmanto to pašu disku vai serveri",
+  "activity.queued.folder": "Gaida uzdevumu “{name}”, kas izmanto to pašu mapi",
+  "activity.queued.limit": "Gaida, līdz beigsies kāds no aktīvajiem uzdevumiem",
   "activity.checking": "Pārbauda: {path}",
   "activity.retry": "Atkārtos pēc {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "No, līdz",
   "transfers.limit.hours.about": "Katru dienu. Laika posms var turpināties pēc pusnakts.",
   "transfers.jobs": "Vairāki uzdevumi",
+  "transfers.jobs.about": "Uzdevumi, kas maina vienu un to pašu mapi, vienmēr darbojas cits pēc cita.",
+  "transfers.together": "Uzdevumi vienlaikus",
+  "transfers.together.about": "Pārējie gaida, līdz kāds beidzas. Automātiskā izvēle ir atkarīga no procesora un brīvās atmiņas.",
   "transfers.queue": "Uzdevumi vienā diskā darbojas pēc kārtas",
   "transfers.queue.about": "Uzdevums gaida, kamēr cits izmanto to pašu disku vai failu serveri, tāpēc pirmais tiek pabeigts ātrāk. Uzdevumi dažādos diskos darbojas vienlaikus. Ātrā diskā visi uzdevumi kopā bez šī iestatījuma var tikt pabeigti ātrāk.",
   "transfers.locked": "Bloķēti faili",

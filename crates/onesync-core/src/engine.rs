@@ -175,7 +175,7 @@ impl Engine {
         let limiter = Arc::new(Limiter::default());
         limiter.configure(&profile.settings.transfers.limit);
         let queue = Arc::new(Queue::default());
-        queue.configure(profile.settings.transfers.queue);
+        queue.configure(profile.settings.transfers.jobs, profile.settings.transfers.take_turns);
         for n in notes {
             log.add(LogLevel::Warning, n);
         }
@@ -263,7 +263,7 @@ impl Engine {
     fn follow(&self, s: &AppSettings) {
         self.log.configure(s);
         self.limiter.configure(&s.transfers.limit);
-        self.queue.configure(s.transfers.queue);
+        self.queue.configure(s.transfers.jobs, s.transfers.take_turns);
         i18n::set_language(&s.language);
     }
 
@@ -498,8 +498,19 @@ impl Engine {
         // Here and not in the thread, so that jobs get in line in the order of their start.
         let turn = s.get_in_line(&self.queue, &name);
         self.changed(job);
-        let eng = self.clone();
-        Ok(std::thread::spawn(move || s.run(&eng, goal, turn)))
+        let (eng, session) = (self.clone(), s.clone());
+        // Each job has a thread of its own, so that no other one has to wait for it.
+        let run = std::thread::Builder::new().name(format!("job {name}")).spawn(move || {
+            // Whatever goes wrong in one job, it must not look as if it were running for ever.
+            let work = std::panic::AssertUnwindSafe(|| session.run(&eng, goal, turn));
+            std::panic::catch_unwind(work).unwrap_or_else(|_| session.broke_down(&eng, automatic))
+        });
+        run.map_err(|e| {
+            // The system has no room for another thread.
+            let e = Error::io(e, &name);
+            s.could_not_run(self, &e);
+            e
+        })
     }
 
     /// The user is looking at the plan of a job, or has changed it if `decided`, so that no

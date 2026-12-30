@@ -36,6 +36,8 @@
   "activity.deleting": "{path} siliniyor",
   "activity.waiting_for_lock": "Diğer bilgisayarlar bekleniyor",
   "activity.queued": "Aynı diski veya sunucuyu kullanan “{name}” bekleniyor",
+  "activity.queued.folder": "Aynı klasörü kullanan “{name}” bekleniyor",
+  "activity.queued.limit": "Çalışan görevlerden birinin bitmesi bekleniyor",
   "activity.checking": "{path} denetleniyor",
   "activity.retry": "{seconds} sn sonra yeniden denenecek: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Başlangıç, bitiş",
   "transfers.limit.hours.about": "Her gün. Süre gece yarısını aşabilir.",
   "transfers.jobs": "Birden çok görev",
+  "transfers.jobs.about": "Aynı klasörü değiştiren görevler her zaman art arda çalışır.",
+  "transfers.together": "Aynı anda çalışan görevler",
+  "transfers.together.about": "Diğerleri biri bitene kadar bekler. Otomatik seçim işlemciye ve boş belleğe bağlıdır.",
   "transfers.queue": "Aynı diskteki görevler sırayla çalışır",
   "transfers.queue.about": "Bir görev, başka bir görev aynı diski veya dosya sunucusunu kullandığı sürece bekler, böylece ilk görev daha erken biter. Farklı disklerdeki görevler aynı anda çalışır. Hızlı bir diskte bu ayar olmadan tüm görevler birlikte daha erken bitebilir.",
   "transfers.locked": "Kilitli dosyalar",

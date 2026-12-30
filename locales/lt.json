@@ -36,6 +36,8 @@
   "activity.deleting": "Naikinama {path}",
   "activity.waiting_for_lock": "Laukiama kitų kompiuterių",
   "activity.queued": "Laukiama užduoties „{name}“, kuri naudoja tą patį diską arba serverį",
+  "activity.queued.folder": "Laukiama užduoties „{name}“, kuri naudoja tą patį aplanką",
+  "activity.queued.limit": "Laukiama, kol baigsis viena iš vykdomų užduočių",
   "activity.checking": "Tikrinama: {path}",
   "activity.retry": "Kartojama po {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Nuo, iki",
   "transfers.limit.hours.about": "Kasdien. Laikotarpis gali tęstis po vidurnakčio.",
   "transfers.jobs": "Kelios užduotys",
+  "transfers.jobs.about": "Tą patį aplanką keičiančios užduotys visada vykdomos viena po kitos.",
+  "transfers.together": "Užduotys vienu metu",
+  "transfers.together.about": "Kitos laukia, kol viena baigsis. Automatinis parinkimas priklauso nuo procesoriaus ir laisvos atminties.",
   "transfers.queue": "To paties disko užduotys vykdomos paeiliui",
   "transfers.queue.about": "Užduotis laukia, kol kita naudoja tą patį diską arba failų serverį, todėl pirmoji baigiama anksčiau. Skirtingų diskų užduotys vykdomos tuo pačiu metu. Greitame diske visos užduotys kartu be šios nuostatos gali būti baigtos anksčiau.",
   "transfers.locked": "Užrakinti failai",

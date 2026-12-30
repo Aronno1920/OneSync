@@ -53,7 +53,7 @@ of them, and deleted at the end.
                                 f16        16 files at the same time
                                 robocopy, robocopy16   for comparison (Windows)
                                 queue      two jobs take turns if they share a disk
-                                together   two jobs run at the same time in any case
+                                together   two jobs run at the same time, as OneSync does
                                 A trailing + reads every copy back and compares it.
                                 A trailing ! goes around the file cache.
   --json FILE                   Also write all measurements to a file.
@@ -141,8 +141,8 @@ fn contender(name: &str) -> Result<Contender> {
         How::Robocopy { args }
     } else {
         match plain {
-            "auto" | "queue" => {}
-            "together" => transfers.queue = false,
+            "auto" | "together" => {}
+            "queue" => transfers.take_turns = true,
             "system" => transfers.way = Way::System,
             "stream" => transfers.way = Way::Stream,
             p if p.starts_with('f') => transfers.files = p[1..].parse()?,

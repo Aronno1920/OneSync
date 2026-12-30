@@ -36,6 +36,8 @@
   "activity.deleting": "Löschen: {path}",
   "activity.waiting_for_lock": "Warten auf andere Computer",
   "activity.queued": "Warten auf „{name}“, der denselben Datenträger oder Server verwendet",
+  "activity.queued.folder": "Warten auf „{name}“, der denselben Ordner verwendet",
+  "activity.queued.limit": "Warten, bis einer der laufenden Aufträge fertig ist",
   "activity.checking": "Prüfen: {path}",
   "activity.retry": "Neuer Versuch in {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Von, bis",
   "transfers.limit.hours.about": "Jeden Tag. Der Zeitraum darf über Mitternacht hinausgehen.",
   "transfers.jobs": "Mehrere Aufträge",
+  "transfers.jobs.about": "Aufträge, die denselben Ordner ändern, laufen immer nacheinander.",
+  "transfers.together": "Aufträge gleichzeitig",
+  "transfers.together.about": "Die anderen warten, bis einer fertig ist. Automatisch richtet sich nach dem Prozessor und dem freien Arbeitsspeicher.",
   "transfers.queue": "Aufträge auf demselben Datenträger wechseln sich ab",
   "transfers.queue.about": "Ein Auftrag wartet, solange ein anderer denselben Datenträger oder Dateiserver verwendet, so dass der erste früher fertig ist. Aufträge auf verschiedenen Datenträgern laufen gleichzeitig. Auf einem schnellen Datenträger können alle Aufträge zusammen ohne diese Einstellung früher fertig sein.",
   "transfers.locked": "Gesperrte Dateien",

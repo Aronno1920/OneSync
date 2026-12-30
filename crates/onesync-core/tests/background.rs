@@ -246,6 +246,7 @@ fn what_the_window_saves_applies_in_the_background() {
 fn a_plan_in_the_window_holds_back_the_background() {
     let w = Window::new(|j| j.automation.on_change_min = Some(0));
     let b = Background::start(&w.eng.dir);
+    w.until("the background watches", || b.eng.log.since(0).iter().any(|l| l.text.contains("Watching for changes in")));
     w.until_it_knows();
     put(&w.at("a"), "one");
     w.until("copied", || w.has("one") && w.is_shown("finished"));

@@ -118,7 +118,7 @@ A protocol of one's own is only justified by a measurable benefit. Both were com
 
 ### Two jobs on the same disk
 
-Two jobs that are started together, once taking turns (the default) and once at the same time. Source and destination of both are on the RAID volume described above, 5 and 7 rounds:
+Two jobs that are started together, once taking turns (the default up to version 1.4.0) and once at the same time (the default since then). Source and destination of both are on the RAID volume described above, 5 and 7 rounds:
 
 | What | | All finished after | Range | First job finished after | Memory |
 |---|---|---|---|---|---|
@@ -129,7 +129,7 @@ Two jobs that are started together, once taking turns (the default) and once at 
 
 - **Taking turns does not save time here.** For large files there is no clear difference, and small files take 28 % more time (35 % in an earlier series). A RAID volume can do several things at once.
 - What it does bring: the first job is finished after about half the time with large files, and after about four fifths with small ones. The jobs do not take memory at the same time.
-- It stays the default, because it was wanted that way and because a single hard disk, which has to move its heads between two jobs, could not be measured. *Options > Transfers* switches it off.
+- It is no longer the default, because a job that is started by changes should not have to wait for a long one that has nothing to do with it. *Options > Transfers* switches it on, for example for a single hard disk, which has to move its heads between two jobs. That could not be measured.
 
 ### Checking files
 

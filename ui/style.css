@@ -142,6 +142,9 @@ input[type=radio]:checked::before { content: ""; width: 7px; height: 7px; border
 .job.active .job-text > :first-child { font-weight: 600; }
 .job small { color: var(--side-dim); }
 .job .state { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 9px; background: var(--side-tile); color: var(--side-dim); }
+.job .bar { height: 4px; margin-top: 4px; background: var(--side-tile); }
+.job .fill { display: block; background: var(--side-accent); }
+.job .btn { min-height: 28px; padding: 0 5px; margin-inline-end: -4px; }
 .job .auto { display: flex; color: var(--side-dim); }
 .job .auto .icon { width: 15px; height: 15px; }
 .state.finished { color: var(--side-good) !important; }

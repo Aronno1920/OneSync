@@ -36,6 +36,8 @@
   "activity.deleting": "Menghapus {path}",
   "activity.waiting_for_lock": "Menunggu komputer lain",
   "activity.queued": "Menunggu “{name}”, yang memakai disk atau server yang sama",
+  "activity.queued.folder": "Menunggu “{name}”, yang memakai folder yang sama",
+  "activity.queued.limit": "Menunggu salah satu tugas yang berjalan selesai",
   "activity.checking": "Memeriksa {path}",
   "activity.retry": "Coba lagi dalam {seconds} dtk: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Dari, sampai",
   "transfers.limit.hours.about": "Setiap hari. Jangka waktu boleh melewati tengah malam.",
   "transfers.jobs": "Beberapa tugas",
+  "transfers.jobs.about": "Tugas yang mengubah folder yang sama selalu berjalan satu per satu.",
+  "transfers.together": "Tugas pada saat yang sama",
+  "transfers.together.about": "Tugas lain menunggu sampai ada yang selesai. Pilihan otomatis bergantung pada prosesor dan memori yang tersedia.",
   "transfers.queue": "Tugas pada disk yang sama bergiliran",
   "transfers.queue.about": "Sebuah tugas menunggu selama tugas lain memakai disk atau server file yang sama, sehingga tugas pertama selesai lebih cepat. Tugas pada disk yang berbeda berjalan bersamaan. Pada disk yang cepat, semua tugas bersama-sama mungkin selesai lebih cepat tanpa pengaturan ini.",
   "transfers.locked": "File yang terkunci",

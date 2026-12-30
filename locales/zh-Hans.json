@@ -36,6 +36,8 @@
   "activity.deleting": "正在删除 {path}",
   "activity.waiting_for_lock": "正在等待另一台计算机",
   "activity.queued": "正在等待“{name}”，它使用相同的磁盘或服务器",
+  "activity.queued.folder": "正在等待“{name}”，它使用相同的文件夹",
+  "activity.queued.limit": "正在等待某个运行中的任务完成",
   "activity.checking": "正在检查 {path}",
   "activity.retry": "{seconds} 秒后重试：{text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "从、到",
   "transfers.limit.hours.about": "每天。该时段可以跨越午夜。",
   "transfers.jobs": "多个任务",
+  "transfers.jobs.about": "更改同一文件夹的任务始终依次运行。",
+  "transfers.together": "同时运行的任务",
+  "transfers.together.about": "其他任务会等待，直到有一个完成。自动选项取决于处理器和可用内存。",
   "transfers.queue": "同一磁盘上的任务依次运行",
   "transfers.queue.about": "当另一个任务正在使用同一磁盘或文件服务器时，任务会等待，这样第一个任务可以更早完成。不同磁盘上的任务同时运行。在快速磁盘上，关闭此设置后所有任务可能更早全部完成。",
   "transfers.locked": "被锁定的文件",

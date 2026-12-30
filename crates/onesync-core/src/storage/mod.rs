@@ -379,6 +379,46 @@ pub fn ensure_unchanged(st: &dyn Storage, rel: &str, expected: Option<&Entry>) -
     Err(Error::Stale(rel.to_string()))
 }
 
+/// The file server and the account on it, if a folder has one of its own. Windows allows only one
+/// account at a time for each server.
+pub fn logon(location: &Location) -> Option<(String, String)> {
+    let Location::Folder { path, login, .. } = location else { return None };
+    let server = path.trim().strip_prefix(r"\\")?.split('\\').next()?;
+    (!login.is_empty()).then(|| (server.to_lowercase(), login.to_lowercase()))
+}
+
+/// The accounts that running jobs use on file servers.
+static USED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// As long as this exists, nobody closes the connections with these accounts.
+pub struct Logons(Vec<(String, String)>);
+
+impl Logons {
+    pub fn of<'a>(locations: impl IntoIterator<Item = &'a Location>) -> Self {
+        let all: Vec<_> = locations.into_iter().filter_map(logon).collect();
+        USED.lock().extend(all.iter().cloned());
+        Self(all)
+    }
+}
+
+impl Drop for Logons {
+    fn drop(&mut self) {
+        let mut used = USED.lock();
+        for x in &self.0 {
+            if let Some(n) = used.iter().position(|u| u == x) {
+                used.swap_remove(n);
+            }
+        }
+    }
+}
+
+/// A running job uses another account on this server.
+#[cfg(windows)]
+fn is_used_otherwise(server: &str, login: &str) -> bool {
+    let (server, login) = (server.to_lowercase(), login.to_lowercase());
+    USED.lock().iter().any(|(s, l)| *s == server && *l != login)
+}
+
 /// Connect to the place a job's folder points to. Also returns the identity of the place,
 /// which sync records are bound to.
 pub fn open(location: &Location, now: chrono::DateTime<chrono::Local>) -> Result<(SharedStorage, String)> {

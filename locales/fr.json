@@ -36,6 +36,8 @@
   "activity.deleting": "Suppression de {path}",
   "activity.waiting_for_lock": "En attente d’autres ordinateurs",
   "activity.queued": "En attente de « {name} », qui utilise le même disque ou serveur",
+  "activity.queued.folder": "En attente de « {name} », qui utilise le même dossier",
+  "activity.queued.limit": "En attente de la fin d’une des tâches en cours",
   "activity.checking": "Vérification de {path}",
   "activity.retry": "Nouvel essai dans {seconds} s : {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "De, à",
   "transfers.limit.hours.about": "Tous les jours. La période peut dépasser minuit.",
   "transfers.jobs": "Plusieurs tâches",
+  "transfers.jobs.about": "Les tâches qui modifient le même dossier s’exécutent toujours l’une après l’autre.",
+  "transfers.together": "Tâches simultanées",
+  "transfers.together.about": "Les autres attendent qu’une tâche se termine. Le mode automatique dépend du processeur et de la mémoire libre.",
   "transfers.queue": "Les tâches d’un même disque passent à tour de rôle",
   "transfers.queue.about": "Une tâche attend tant qu’une autre utilise le même disque ou serveur de fichiers, si bien que la première est terminée plus tôt. Les tâches sur des disques différents s’exécutent en même temps. Sur un disque rapide, l’ensemble des tâches peut être terminé plus tôt sans cette option.",
   "transfers.locked": "Fichiers verrouillés",

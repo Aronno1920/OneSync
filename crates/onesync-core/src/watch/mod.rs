@@ -804,7 +804,13 @@ impl Watch {
             let failed = || (Differences::default(), Some(Error::other(text!("error.internal"))));
             let (found, trouble) = c.thread.join().unwrap_or_else(|_| failed());
             self.next_comparison = self.interval.map(|i| Instant::now() + i);
-            self.take_in(found);
+            // A run that ended meanwhile has probably dealt with what was found before it. Starting
+            // the job because of that would be for nothing, so look again.
+            if self.last_run() == c.last_run {
+                self.take_in(found);
+            } else {
+                self.compare = true;
+            }
             match trouble {
                 Some(e) if !std::mem::replace(&mut self.told_trouble, true) => {
                     self.log(LogLevel::Warning, text!("schedule.compare_failed", error = e));
@@ -836,7 +842,12 @@ impl Watch {
         let roots: Vec<_> = near.chain(self.far().into_iter().map(|(i, _)| (i, None))).collect();
         let ctl = Arc::new(Control::default());
         let (eng, job, fold, stop) = (self.eng.clone(), self.job.clone(), self.fold, ctl.clone());
-        Comparison { ctl, thread: std::thread::spawn(move || compare(&eng, &job, roots, fold, &stop)) }
+        let last_run = self.last_run();
+        Comparison { ctl, last_run, thread: std::thread::spawn(move || compare(&eng, &job, roots, fold, &stop)) }
+    }
+
+    fn last_run(&self) -> i64 {
+        self.eng.db.last_run(&self.job.id).unwrap_or(0)
     }
 
     /// Returns whether there was one.
@@ -955,6 +966,8 @@ fn is_short_name(rel: &str) -> bool {
 
 struct Comparison {
     ctl: Arc<Control>,
+    /// The last run of the job when it began.
+    last_run: i64,
     thread: JoinHandle<(Differences, Option<Error>)>,
 }
 

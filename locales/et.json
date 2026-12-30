@@ -36,6 +36,8 @@
   "activity.deleting": "Kustutamine: {path}",
   "activity.waiting_for_lock": "Teiste arvutite ootamine",
   "activity.queued": "Ootab ülesannet „{name}“, mis kasutab sama ketast või serverit",
+  "activity.queued.folder": "Ootab ülesannet „{name}“, mis kasutab sama kausta",
+  "activity.queued.limit": "Ootab, kuni üks töötavatest ülesannetest lõpeb",
   "activity.checking": "Kontrollimine: {path}",
   "activity.retry": "Uus katse {seconds} s pärast: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Alates, kuni",
   "transfers.limit.hours.about": "Iga päev. Ajavahemik võib ulatuda üle südaöö.",
   "transfers.jobs": "Mitu ülesannet",
+  "transfers.jobs.about": "Sama kausta muutvad ülesanded töötavad alati üksteise järel.",
+  "transfers.together": "Ülesandeid korraga",
+  "transfers.together.about": "Teised ootavad, kuni üks lõpeb. Automaatne valik sõltub protsessorist ja vabast mälust.",
   "transfers.queue": "Sama ketta ülesanded töötavad kordamööda",
   "transfers.queue.about": "Ülesanne ootab, kuni teine kasutab sama ketast või failiserverit, nii et esimene saab varem valmis. Eri ketaste ülesanded töötavad samal ajal. Kiirel kettal võivad kõik ülesanded kokku ilma selleta varem valmis saada.",
   "transfers.locked": "Lukustatud failid",

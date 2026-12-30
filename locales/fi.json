@@ -36,6 +36,8 @@
   "activity.deleting": "Poistetaan: {path}",
   "activity.waiting_for_lock": "Odotetaan muita tietokoneita",
   "activity.queued": "Odotetaan työtä ”{name}”, joka käyttää samaa levyä tai palvelinta",
+  "activity.queued.folder": "Odotetaan työtä ”{name}”, joka käyttää samaa kansiota",
+  "activity.queued.limit": "Odotetaan, että jokin käynnissä olevista töistä valmistuu",
   "activity.checking": "Tarkistetaan: {path}",
   "activity.retry": "Uusi yritys {seconds} s kuluttua: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Alkaen, asti",
   "transfers.limit.hours.about": "Joka päivä. Jakso saa ulottua keskiyön yli.",
   "transfers.jobs": "Useat työt",
+  "transfers.jobs.about": "Samaa kansiota muuttavat työt suoritetaan aina peräkkäin.",
+  "transfers.together": "Töitä samanaikaisesti",
+  "transfers.together.about": "Muut odottavat, kunnes jokin valmistuu. Automaattinen valinta riippuu suorittimesta ja vapaasta muistista.",
   "transfers.queue": "Saman levyn työt vuorottelevat",
   "transfers.queue.about": "Työ odottaa, kun toinen käyttää samaa levyä tai tiedostopalvelinta, joten ensimmäinen valmistuu aiemmin. Eri levyjen työt ovat käynnissä samaan aikaan. Nopealla levyllä kaikki työt yhdessä voivat valmistua aiemmin ilman tätä asetusta.",
   "transfers.locked": "Lukitut tiedostot",

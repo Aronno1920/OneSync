@@ -36,6 +36,8 @@
   "activity.deleting": "{path} oʻchirilmoqda",
   "activity.waiting_for_lock": "Boshqa kompyuterlar kutilmoqda",
   "activity.queued": "Oʻsha disk yoki serverdan foydalanayotgan “{name}” kutilmoqda",
+  "activity.queued.folder": "Oʻsha jilddan foydalanayotgan “{name}” kutilmoqda",
+  "activity.queued.limit": "Bajarilayotgan vazifalardan biri tugashi kutilmoqda",
   "activity.checking": "{path} tekshirilmoqda",
   "activity.retry": "{seconds} s dan keyin qayta uriniladi: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Boshlanishi, tugashi",
   "transfers.limit.hours.about": "Har kuni. Davr yarim tundan oʻtishi mumkin.",
   "transfers.jobs": "Bir nechta vazifa",
+  "transfers.jobs.about": "Bitta jildni oʻzgartiradigan vazifalar doimo birin-ketin bajariladi.",
+  "transfers.together": "Bir vaqtdagi vazifalar",
+  "transfers.together.about": "Qolganlari bittasi tugaguncha kutadi. Avtomatik tanlov protsessor va boʻsh xotiraga bogʻliq.",
   "transfers.queue": "Bitta diskdagi vazifalar navbat bilan bajariladi",
   "transfers.queue.about": "Boshqa vazifa oʻsha disk yoki fayl serveridan foydalanayotganda vazifa kutib turadi, shuning uchun birinchisi ertaroq tugaydi. Turli disklardagi vazifalar bir vaqtda bajariladi. Tez diskda bu sozlamasiz barcha vazifalar birgalikda ertaroq tugashi mumkin.",
   "transfers.locked": "Qulflangan fayllar",

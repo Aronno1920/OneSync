@@ -36,6 +36,8 @@
   "activity.deleting": "{path} 삭제 중",
   "activity.waiting_for_lock": "다른 컴퓨터를 기다리는 중",
   "activity.queued": "같은 디스크나 서버를 사용하는 \"{name}\" 작업을 기다리는 중",
+  "activity.queued.folder": "같은 폴더를 사용하는 \"{name}\" 작업을 기다리는 중",
+  "activity.queued.limit": "실행 중인 작업 하나가 끝나기를 기다리는 중",
   "activity.checking": "{path} 검사 중",
   "activity.retry": "{seconds}초 후 다시 시도: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "시작, 끝",
   "transfers.limit.hours.about": "매일 적용됩니다. 시간대가 자정을 넘어갈 수 있습니다.",
   "transfers.jobs": "여러 작업",
+  "transfers.jobs.about": "같은 폴더를 변경하는 작업은 항상 차례로 실행됩니다.",
+  "transfers.together": "동시에 실행할 작업",
+  "transfers.together.about": "나머지 작업은 하나가 끝날 때까지 기다립니다. 자동은 프로세서와 여유 메모리에 따라 달라집니다.",
   "transfers.queue": "같은 디스크의 작업을 차례로 실행",
   "transfers.queue.about": "다른 작업이 같은 디스크나 파일 서버를 사용하는 동안 작업이 기다리므로 첫 번째 작업이 더 빨리 끝납니다. 서로 다른 디스크의 작업은 동시에 실행됩니다. 빠른 디스크에서는 이 설정을 끄면 모든 작업이 더 빨리 끝날 수 있습니다.",
   "transfers.locked": "잠긴 파일",

@@ -36,6 +36,8 @@
   "activity.deleting": "Tar bort {path}",
   "activity.waiting_for_lock": "Väntar på andra datorer",
   "activity.queued": "Väntar på ”{name}”, som använder samma disk eller server",
+  "activity.queued.folder": "Väntar på ”{name}”, som använder samma mapp",
+  "activity.queued.limit": "Väntar tills ett av jobben som körs är klart",
   "activity.checking": "Kontrollerar {path}",
   "activity.retry": "Nytt försök om {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Från, till",
   "transfers.limit.hours.about": "Varje dag. Perioden får passera midnatt.",
   "transfers.jobs": "Flera jobb",
+  "transfers.jobs.about": "Jobb som ändrar samma mapp körs alltid efter varandra.",
+  "transfers.together": "Jobb samtidigt",
+  "transfers.together.about": "De andra väntar tills ett är klart. Automatiskt beror på processorn och det lediga minnet.",
   "transfers.queue": "Jobb på samma disk turas om",
   "transfers.queue.about": "Ett jobb väntar medan ett annat använder samma disk eller filserver, så att det första blir klart tidigare. Jobb på olika diskar körs samtidigt. På en snabb disk kan alla jobb tillsammans bli klara tidigare utan den här inställningen.",
   "transfers.locked": "Låsta filer",

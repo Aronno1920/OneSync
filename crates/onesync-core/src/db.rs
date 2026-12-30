@@ -10,11 +10,12 @@ use parking_lot::{Condvar, Mutex};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub struct Db {
     conn: Mutex<Connection>,
+    path: PathBuf,
 }
 
 /// What a window asks the program in the background to do, see `background`.
@@ -123,7 +124,16 @@ impl Db {
                 conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {what}"))?;
             }
         }
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self { conn: Mutex::new(conn), path: path.into() })
+    }
+
+    /// A connection of its own for reading everything about a job. With many files that takes
+    /// seconds, in which other jobs have to be able to write.
+    fn reader(&self) -> Result<Connection> {
+        let conn = Connection::open(&self.path)?;
+        conn.busy_timeout(Duration::from_secs(10))?;
+        conn.pragma_update(None, "query_only", true)?;
+        Ok(conn)
     }
 
     /// Load the records of a job. `roots` holds root IDs with the identity of the place they
@@ -131,7 +141,7 @@ impl Db {
     /// they would make every file look deleted. Nothing is written, so correcting a
     /// mistyped path brings the records back.
     pub fn load(&self, job: &str, roots: &[(String, String)]) -> Result<Records> {
-        let conn = self.conn.lock();
+        let conn = self.reader()?;
         let valid = Self::valid_roots(&conn, job, roots)?;
         let mut out = Records::new();
         {
@@ -316,7 +326,7 @@ impl Db {
 
     /// The checksums of files, each with the version it belongs to.
     pub fn sums(&self, job: &str) -> Result<HashMap<String, (i64, Sum)>> {
-        let conn = self.conn.lock();
+        let conn = self.reader()?;
         let mut q = conn.prepare("SELECT key,version,part,hash FROM sums WHERE job=?1")?;
         let mut rows = q.query([job])?;
         let mut out = HashMap::new();
@@ -480,6 +490,12 @@ impl Db {
     }
 
     // ------------------------------------------------------------ history
+
+    /// Another number whenever a run of the job has ended, also one of another program.
+    pub fn last_run(&self, job: &str) -> Result<i64> {
+        let sql = "SELECT COALESCE(MAX(rowid),0) FROM runs WHERE job=?1";
+        Ok(self.conn.lock().query_row(sql, [job], |r| r.get(0))?)
+    }
 
     pub fn add_run(&self, r: &RunRecord) -> Result<()> {
         self.conn.lock().execute(

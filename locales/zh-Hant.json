@@ -36,6 +36,8 @@
   "activity.deleting": "正在刪除 {path}",
   "activity.waiting_for_lock": "正在等候另一部電腦",
   "activity.queued": "正在等候「{name}」，它使用相同的磁碟或伺服器",
+  "activity.queued.folder": "正在等候「{name}」，它使用相同的資料夾",
+  "activity.queued.limit": "正在等候某個執行中的工作完成",
   "activity.checking": "正在檢查 {path}",
   "activity.retry": "{seconds} 秒後重試：{text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "從、到",
   "transfers.limit.hours.about": "每天。該時段可以跨越午夜。",
   "transfers.jobs": "多個工作",
+  "transfers.jobs.about": "變更同一資料夾的工作一律依序執行。",
+  "transfers.together": "同時執行的工作",
+  "transfers.together.about": "其他工作會等候，直到有一個完成。自動選項取決於處理器和可用記憶體。",
   "transfers.queue": "同一磁碟上的工作依序執行",
   "transfers.queue.about": "當另一個工作正在使用同一磁碟或檔案伺服器時，工作會等候，這樣第一個工作可以更早完成。不同磁碟上的工作會同時執行。在快速磁碟上，關閉此設定後所有工作可能更早全部完成。",
   "transfers.locked": "被鎖定的檔案",

@@ -11,7 +11,7 @@ You need 64-bit Windows 10, 11 or Server 2016 or later, with the *Microsoft Edge
 | | How | Where it goes |
 |---|---|---|
 | **Without installation** | Start `dist\OneSync\OneSync.exe`. The folder can be copied anywhere, but its files must stay together. | Nowhere else, except for one entry in the registry about the free edition |
-| **Installed** | Run `dist\OneSync_1.4.0_x64-setup.exe`. Windows asks for administrator rights. | `C:\Program Files\OneSync`, for all users of the computer, with an icon on the desktop and in the start menu |
+| **Installed** | Run `dist\OneSync_1.4.2_x64-setup.exe`. Windows asks for administrator rights. | `C:\Program Files\OneSync`, for all users of the computer, with an icon on the desktop and in the start menu |
 
 **Updating:** run the new installer; jobs and settings are kept. Up to version 1.3.0, OneSync was installed for one user only, in `%LOCALAPPDATA%\OneSync`. The installer replaces such a copy if it belongs to the user whose administrator rights are used. If somebody else's password had to be entered for that, uninstall the old copy in the Windows settings yourself.
 
@@ -48,7 +48,7 @@ All tools are in `.toolchain`, and nothing is installed on the computer. To work
 4. In `.toolchain\mingw\mingw64\x86_64-w64-mingw32\lib`, rename `default-manifest.o` to `default-manifest.o.off`. Otherwise the program gets two manifests.
 5. Run `cargo install tauri-cli --locked`.
 
-Version 1.4.0 was built with Rust 1.101.0, GCC 16.2.0 and tauri-cli 2.13.1. The Microsoft C++ tools should work instead of GCC, but have not been tried.
+Version 1.4.2 was built with Rust 1.101.0, GCC 16.2.0 and tauri-cli 2.13.1. The Microsoft C++ tools should work instead of GCC, but have not been tried.
 
 ## Translate it
 

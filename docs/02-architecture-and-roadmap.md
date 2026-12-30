@@ -71,7 +71,7 @@ crates/onesync-core    engine library
   versioning  old versions and retention
   actions     commands before, after and on error
   locks       one synchronization per folder and per job at a time
-  queue       jobs that use the same disk take turns
+  queue       which jobs run at the same time
   shadow      files that other programs have locked, from a shadow copy of their volume
   db          sync state and statistics
   log         event log in memory and in a database of its own
@@ -160,7 +160,7 @@ First sync: files are equal if size matches and times are within 2 seconds. If a
 | State | Meaning | Followed by |
 |---|---|---|
 | Idle | No results | Analyzing |
-| Queued | Another job uses the same disk | Analyzing or Synchronizing, as soon as it is the turn of this job |
+| Queued | Another job uses the same folder, or as many jobs as possible are running | Analyzing or Synchronizing, as soon as it is the turn of this job |
 | Analyzing | Folders are being compared | Analyzed if only the analysis was requested, Waiting if there are questions, otherwise Synchronizing |
 | Analyzed | Results are ready for review | Synchronizing with exactly these results, or Analyzing again. Automatic runs always analyze again. Triggers by the clock wait for 15 minutes after the last look at the results |
 | Waiting | Synchronization was requested and goes on by itself once every question is answered | Synchronizing |
@@ -173,14 +173,23 @@ First sync: files are equal if size matches and times are within 2 seconds. If a
 
 **Several jobs**
 
-Jobs that use the same disk take turns, all others run at the same time (`queue.rs`). This is not about safety: no data would be at risk if all of them ran at once. It means that the first job is finished sooner. Whether all of them together take less time depends on the disk; [on the server where it was measured](05-transfer-engine.md#two-jobs-on-the-same-disk) they do not. A job takes its turn before its first command and before it reads anything.
+Every job runs on threads of its own, with its own state, progress, messages and way to stop it. Jobs that have nothing to do with each other all run at the same time, also on the same disk (`queue.rs`). Before its first command and before it reads anything, a job tells what it needs. It has to wait only for one of these reasons:
 
-- **What counts as the same disk:** the same local disk, whatever the drive letter, or the same file server (SMB). Servers with a protocol of their own do not count, because usually the connection is the limit there and nobody knows their disks. A disk that Windows does not name counts by its volume, and a job whose disks are unknown does not wait.
-- **Order:** the order in which the jobs were started. A job goes first if it shares nothing with those that are running; after ten minutes, nobody is passed over any more.
-- **Nobody is held up by a job that does nothing:** one that is paused, or waits for an answer, a retry or other computers while no file is being copied. When it goes on, it does not get in line again, except after the questions before a synchronization.
-- **Shown** as *Waiting for its turn*, with the job that it waits for, also in the log. The time in line is not part of the duration in the history.
-- **Switched off** under *Options > Transfers*, which also releases the jobs that are waiting.
-- **One program only:** a scheduled task or a second OneSync with its own settings does not know about the jobs of the first one.
+- **The same folder:** another job uses the same folder, or one inside or above it, and one of the two changes something there. Otherwise each would take the half-finished work of the other for changes. Two jobs with the same source run at once, because both only read it. Jobs that share a folder keep the order in which they were started, so that a job can pass on what another one brings. Paths are compared after links, short names and drive letters are resolved; a server that is reached under two names counts as two.
+- **The limit:** as many jobs are running as *Options > Transfers > Jobs at the same time* allows. *Automatic* means one per logical processor, but at least 4 and at most 16. As long as less than 256 MB of memory are free, no job is started next to another one.
+- **Another account on the same file server:** Windows has only one account at a time for all shares of a server, and refuses a second one with error 1219.
+- **The same disk,** only if *Jobs on the same disk take turns* is on. It is off by default. It helps with a single hard disk, which would keep jumping between the jobs. The same local disk counts, whatever the drive letter, or the same file server (SMB). Up to version 1.4.0 this was the default, so of two jobs that were started by changes, one always waited for the other.
+
+**Logging on to a file server** (`connect_share` in `storage/local.rs`). Error 1219 also comes if nobody needs the other connection any more, for example one that was made in the Explorer or with the account that was entered before. OneSync then closes the connections to this server and logs on again. It closes nothing if one of them has a drive letter or open files, or if a running job uses it, and the message names the connection that is in the way. Windows does not refuse to close a connection with open files, not even without force, so the number of open files is looked at first. The computer name and the address of a server count as two servers for Windows, which makes two accounts possible.
+
+A job gets everything that it needs at once, or it waits without holding anything. Therefore jobs cannot wait for each other in a circle. What else applies:
+
+- **The same job never runs twice at once.** What changes during a run is collected by `watch`, and compared with the new records when the run has ended. Only a real difference leads to one more run, however many files have changed.
+- **A job that does nothing** gives up its place and its disks: one that is paused, or waits for an answer, a retry or other computers while no file is being copied. When it goes on, it does not get in line again, so for a while there may be one more than the limit. Its folders remain its own, except during the questions before a synchronization, when nothing has been changed yet.
+- **A job that fails,** even because of an error in the program, ends alone.
+- **Shown** as *Waiting for its turn*, with the reason, also in the log. The time in line is not part of the duration in the history. The list shows progress and speed of all jobs that are running, and each can be stopped there.
+- **What they still share:** the speed limit, which is meant for all together, and the database. Records are written in groups of some milliseconds, and everything about a job is read through a connection of its own.
+- **One program only:** a scheduled task, a second OneSync, or a job started by hand while the service runs does not know about the jobs of the other program. The locks per job apply between them, and every file is compared with the analysis before it is changed, but they do not wait for the folders of each other.
 
 **Checking files**
 
@@ -441,7 +450,7 @@ Whoever changes the program itself can remove the check, as with every check tha
 | 7 | Transfer engine; remote storage: SFTP, WebDAV, S3-compatible, OneSync on another computer | Same sync suite against live test servers; a measurement for every choice | Done, FTP left out because it is usually not encrypted |
 | 8 | Packaging and user guide | Installer built and tried, also over an older version | Done |
 | 9 | New appearance: one set of colors, sizes and icons for all windows | All window tests pass unchanged; pictures of the real window looked at in light, dark and Arabic; contrast measured | Done |
-| 10 | Queue: jobs that use the same disk take turns | Tests for order, stop, pause and questions; two jobs on one disk measured with and without it | Done |
+| 10 | Several jobs at the same time, except where they use the same folder. Up to version 1.4.0, jobs on the same disk took turns, which is now an option | Tests for order, limit, folders, stop, pause, questions, failures and a restart; two jobs on one disk measured with and without taking turns | Done |
 | 11 | Checking the contents of files that are already synchronized | A changed byte with unchanged size and time is found, on the right side, and nothing is modified | Done |
 | 12 | One-off copies: `onesync-cli --copy A B` | Tried with the finished program, also interrupted and continued; the list of jobs stays as it was | Done |
 | 13 | Copying files that are in use, from a shadow copy | A file that another program has locked arrives complete; no shadow copy is left behind | Done |

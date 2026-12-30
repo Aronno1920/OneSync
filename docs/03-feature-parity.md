@@ -130,7 +130,7 @@ The largest gap is cloud storage with a login of the provider, such as Google Dr
 | Large files in parts, continued after an interruption | Tested |
 | Only changed parts of large files are sent to servers | Tested |
 | Speed limit for all jobs together, also only at certain times | Tested |
-| Jobs on the same disk take turns, others run at the same time | Tested |
+| Independent jobs run at the same time, up to a limit that can be set; those that change the same folder wait for each other | Tested |
 | Checking the contents of files that are already synchronized, and which side is damaged | Tested |
 | Copying once from the command line, without a job | Tested |
 | Encrypted direct transfer between two computers with OneSync | Tested on one computer |

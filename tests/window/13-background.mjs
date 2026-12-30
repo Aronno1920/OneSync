@@ -1,4 +1,4 @@
-// Jobs that take turns, checking files, and jobs that run in the background. No Windows service is
+// Several jobs at once, jobs that take turns, checking files, and jobs that run in the background. No Windows service is
 // set up: "onesync-cli --daemon" does the same work.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -17,22 +17,35 @@ export default async ({ root, ev, shot, key, type, click, sleep, waitFor, ok, st
   const service = await group('Windows service');
   ok('the options say whether there is a Windows service', service.includes('The Windows service is not set up') && service.includes('Set up…') && service.includes('Automatic jobs run even when nobody is logged on'), service);
   await showPage('transfers'); await shot('71-transfers');
-  ok('settings for the queue and for locked files are on', await ev(`${control('transfers.queue', CHECKBOX)}.checked && ${control('transfers.shadow', CHECKBOX)}.checked`));
+  ok('jobs do not take turns, and locked files are copied', await ev(`!${control('transfers.queue', CHECKBOX)}.checked && ${control('transfers.shadow', CHECKBOX)}.checked`));
+  ok('the number of jobs at the same time is automatic', (await ev(`${control('transfers.together', 'select')}.selectedIndex`)) === 0);
   // Slow enough to see what happens.
   await set(control('transfers.limit', CHECKBOX), true);
   await set(control('transfers.limit.rate', 'input'), '1024');
   await click('dialog[open] button', 'OK'); await dialogClosed();
 
-  console.log('-- the queue');
-  mkdirSync(`${root}\\C\\Other`); mkdirSync(`${root}\\C\\From`); writeFileSync(`${root}\\C\\From\\second.txt`, 'second');
+  console.log('-- several jobs at once');
+  mkdirSync(`${root}\\C\\Other`); mkdirSync(`${root}\\C\\From`); writeFileSync(`${root}\\C\\From\\second.txt`, Buffer.alloc(3 << 20, 50));
   await key('n', 'ctrl'); await waitFor(`document.querySelector('dialog[open]')`); await type('Second'); await key('Enter'); await dialogClosed();
   await setFolder(0, `${root}\\C\\From`); await setFolder(1, `${root}\\C\\Other`);
   await click('.job', 'First'); await click('#actions button', 'Synchronize'); await state('Synchronizing');
+  await click('.job', 'Second'); await click('#actions button', 'Synchronize'); await state('Synchronizing'); await sleep(700); await shot('72-together');
+  ok('the list shows both at work', /First.*Synchronizing\u2026 \u00b7 \d+%.*Second.*Synchronizing\u2026 \u00b7 \d+%/.test(await jobs()), await jobs());
+  ok('each has its own progress', await ev(`[...document.querySelectorAll('.job .bar')].filter((b) => b.hasAttribute('aria-valuenow')).length === 2`));
+  await ev(`[...document.querySelectorAll('.job')].find((e) => e.innerText.includes('Second')).querySelector('.btn').click()`); await sleep(1000);
+  ok('stopping one in the list leaves the other alone', /First.*Synchronizing/.test(await jobs()) && !/Second.*Synchronizing/.test(await jobs()) && !existsSync(`${root}\\C\\Other\\second.txt`), await jobs());
+  await click('.job', 'First'); await state('Finished', 30000);
+  ok('which finishes', existsSync(`${root}\\B\\Projects\\photo.jpg`));
+
+  console.log('-- taking turns');
+  await openOptions('transfers'); await set(control('transfers.queue', CHECKBOX), true); await click('dialog[open] button', 'OK'); await dialogClosed();
+  writeFileSync(`${root}\\A\\Projects\\film.bin`, Buffer.alloc(4 << 20, 1));
+  await click('#actions button', 'Synchronize'); await state('Synchronizing');
   await click('.job', 'Second'); await click('#actions button', 'Synchronize'); await state('Waiting for its turn'); await sleep(300); await shot('72-queue');
   ok('the second job waits and says for whom', (await text('#main')).includes('First') && !existsSync(`${root}\\C\\Other\\second.txt`), await text('#main'));
   ok('the list shows both', /First.*Synchronizing.*Second.*Waiting for its turn/.test(await jobs()), await jobs());
   await state('Finished', 30000);
-  ok('it runs when the first one has finished', existsSync(`${root}\\C\\Other\\second.txt`) && existsSync(`${root}\\B\\Projects\\photo.jpg`));
+  ok('it runs when the first one has finished', existsSync(`${root}\\C\\Other\\second.txt`) && existsSync(`${root}\\B\\Projects\\film.bin`));
 
   console.log('-- checking files');
   await click('.job', 'First');

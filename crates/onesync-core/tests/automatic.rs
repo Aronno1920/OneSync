@@ -454,7 +454,7 @@ fn a_run_by_hand_replaces_one_that_was_due() {
     let runs = r.runs();
     std::thread::sleep(Duration::from_secs(4));
     r.nothing_happens("already done");
-    assert_eq!(r.runs(), runs);
+    assert_eq!(r.runs(), runs, "The log: {:#?}", r.logged(""));
 }
 
 // ---------------------------------------------------------------- the life of the watch

@@ -1,8 +1,33 @@
-# OneSync 1.4.0: test report
+# OneSync 1.4.2: test report
 
 **Result for version 1.4.0:** all 669 automated checks that were run passed on 29 December 2026. **The Windows service is new and has not run as a real service yet.** Its work was tested with `onesync-cli --daemon`, which does the same. This and everything else that could not be tried is listed under [Not tested](#not-tested).
 
 New since version 1.3.3: jobs on the same disk take turns, *Check files*, `onesync-cli --copy`, locked files are copied from a shadow copy, and the Windows service. They are described in section 5 of the [architecture document](02-architecture-and-roadmap.md). The tests of older versions are under [Earlier versions](#earlier-versions).
+
+## Version 1.4.2: another account on a file server
+
+Tested on 30 December 2026 on the same laptop as version 1.4.1. All 316 engine tests that were run passed, those of the whole engine except for the crates of the window and of the activation keys.
+
+- **The error** *Windows is already connected to ... with a different account* was reported with an administrative share of a server. It was reproduced with the shares of this computer (`\\127.0.0.1\C$`): a connection that nobody uses any more is enough.
+- **New tests:** an unused connection is closed and the other account tried; nothing is closed while a file is open or a job is running with it; jobs with different accounts on one server take turns.
+- **Not tested:** a complete synchronization with the account of another computer, because no second account was available, and a connection with a drive letter.
+
+## Version 1.4.1: several jobs at the same time
+
+Tested on 30 December 2026 on a laptop with Windows 11 Pro, whose screen is scaled to 125 %. **This was not a complete run:** by decision of the owner, only what concerns several jobs was tested to the end.
+
+| Part | Checks | Failed | What is tested |
+|---|---|---|---|
+| Engine | 322 | 0 | All engine tests. 9 of them are new (`together.rs`): two jobs that start with changes, six jobs and a limit of five, a small job next to a large one, changes during a run, failing and stopping, the same folder, a restart, a job that breaks down |
+| Texts | 6 | 0 | As below |
+| Window: background | 19 | 0 | New: two jobs at work in the list, each with its own progress, stopping one of them there |
+| Window: options | 41 | 12 | All 12 say *no border*, one on each page. The check expects a width of exactly 1px, which a screen that is scaled to 125 % probably does not give. The borders can be seen on the pictures. Not tried again without scaling |
+
+- **Before the change,** the new test of two jobs failed as expected: *Waiting for "Job 1", which uses the same disk or server*.
+- **Ended before it was complete:** the run of all tests had passed *Console program*, *Interruption*, *Window: review*, *questions* and *Windows* without failures until then, except for two steps of the console program that were left out: shadow copies need an administrator, and activation needs the key of the developer. *Filters*, *sizes*, *servers*, *activation*, *Languages*, *Life cycle*, *Automatic starts* and the large files were not run.
+- **`a_run_by_hand_replaces_one_that_was_due`,** which failed once for version 1.3.3, was a real error: a comparison that had begun before a run by hand started the job once more afterwards, for nothing. Under the same load, it failed in 27 of 40 runs before the correction and in none of 40 since.
+- **Two tests were too impatient** on a busy computer, also with version 1.4.0, and wait properly now: `a_plan_in_the_window_holds_back_the_background` and `stopping_a_large_copy_leaves_the_old_file`.
+- The new texts were not checked by people who speak these languages.
 
 ## Environment
 

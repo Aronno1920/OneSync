@@ -149,7 +149,7 @@ const runMany = async (sync, ids) => {
   if (problems?.length) toast(problems.join('\n'), 'error');
   tick(true);
 };
-const stop = async () => { await call('stop', { job: S.current }); tick(true); };
+const stop = async (id = S.current) => { await call('stop', { job: id }); tick(true); };
 const pauseAll = async (on) => { await call('pause_all', { on }); await loadProfile(); tick(true); };
 const options = async (page, view) => { await showOptions(S.profile, S.current, page, view); await loadProfile(); tick(true); };
 
@@ -161,8 +161,8 @@ const jobMenu = () => {
     { label: t('action.analyze'), title: t('action.analyze.about'), icon: 'analyze', key: 'Ctrl+A', disabled: !j || busy, action: () => run(false) },
     { label: t('action.synchronize'), title: t('action.synchronize.about'), icon: 'sync', key: 'Ctrl+S', disabled: !j || busy, action: () => run(true) },
     { label: t('action.check'), title: t('action.check.about'), icon: 'check', disabled: !j || busy, action: check },
-    busy ? { label: t('action.stop'), title: t('action.stop.about'), icon: 'stop', key: 'Esc', action: stop }
-      : { label: t('action.clear'), title: t('action.clear.about'), icon: 'clear', disabled: !j || status().state === 'idle', action: stop },
+    busy ? { label: t('action.stop'), title: t('action.stop.about'), icon: 'stop', key: 'Esc', action: () => stop() }
+      : { label: t('action.clear'), title: t('action.clear.about'), icon: 'clear', disabled: !j || status().state === 'idle', action: () => stop() },
     '-', { heading: t('menu.group.settings') },
     { label: t('menu.direction'), title: t('rules.source.about'), icon: 'both', disabled: !j || busy, action: () => directionMenu(document.querySelector('.direction') || $('folders')) },
     { label: t('menu.add_folder'), title: t('menu.add_folder.about'), icon: 'plus', disabled: !j || busy, action: addFolder },
@@ -192,6 +192,31 @@ const STATE = {
 };
 const lastRun = (s) => (s.last_success ? t('state.last', { time: ago(s.last_success) }) : t('state.never'));
 
+/** How far a job has come, from 0 to 1. `null` as long as nobody knows how much there is to do. */
+const share = (s) => (!['synchronizing', 'checking'].includes(s.state) ? null
+  : s.bytes_total ? s.bytes_done / s.bytes_total : s.files_total ? s.files_done / s.files_total : 0);
+const percent = (x) => `${Math.min(100, Math.floor(x * 100))}%`;
+
+/** What changes all the time in the rows of the jobs that are running, by job. */
+const running = new Map();
+/** Only this is changed several times a second. The rows themselves stay, see below. */
+function renderProgress() {
+  for (const [id, { fill, bar, text, facts, label }] of running) {
+    const s = status(id);
+    const x = share(s);
+    fill.classList.toggle('busy', x === null && s.state === 'analyzing' && !s.paused);
+    fill.style.width = x === null ? '' : `${Math.min(100, x * 100)}%`;
+    bar.hidden = x === null && s.state !== 'analyzing';
+    if (x === null) bar.removeAttribute('aria-valuenow');
+    else bar.setAttribute('aria-valuenow', Math.floor(x * 100));
+    text.textContent = x === null ? label : `${label} \u00b7 ${percent(x)}`;
+    facts.hidden = x === null;
+    facts.textContent = s.rate && !s.paused ? `${ltr(`${bytes(s.rate)}/s`)} \u00b7 ${t('progress.left', { time: duration(s.seconds_left) })}`
+      : t('progress.items', { done: s.files_done, n: s.files_total });
+    text.parentElement.title = [S.profile.jobs.find((j) => j.id === id)?.name, label, s.activity].filter(Boolean).join('\n');
+  }
+}
+
 let sidebarShown = '';
 function renderSidebar() {
   const { jobs, groups } = S.profile;
@@ -200,26 +225,35 @@ function renderSidebar() {
     return [j.id, j.name, isAutomatic(j), s.state, s.open_messages, !!s.failed, s.paused, s.last_success && ago(s.last_success)];
   })]);
   // Replacing a row between pressing and releasing the mouse button would lose the click.
-  if (key === sidebarShown) return;
+  if (key === sidebarShown) { renderProgress(); return; }
   sidebarShown = key;
+  running.clear();
   const row = (j) => {
     const s = status(j.id);
+    const busy = active(j.id);
     let [i, label] = STATE[s.state];
     let cls = s.state;
     if (s.open_messages) [i, label, cls] = ['question', 'state.waiting', 'ask'];
     else if (s.state === 'finished' && s.failed) [i, label, cls] = ['warning', 'state.problems', 'ask'];
     else if (s.paused && active(j.id)) [i, label, cls] = ['pause', 'state.paused', 'ask'];
     label = label && t(label);
+    const text = h('small', { class: 'ellipsis' }, label || lastRun(s));
+    const fill = h('span', { class: 'fill' });
+    const bar = h('span', { class: 'bar', role: 'progressbar', 'aria-label': j.name }, fill);
+    const facts = h('small', { class: 'ellipsis' });
+    if (busy) running.set(j.id, { fill, bar, text, facts, label });
     return h('div', {
-      class: `job${j.id === S.current ? ' active' : ''}`,
+      class: `job${j.id === S.current ? ' active' : ''}${busy ? ' busy' : ''}`,
       role: 'option',
+      'data-job': j.id,
       'aria-selected': String(j.id === S.current),
       onclick: () => select(j.id),
       ondblclick: () => options('rules'),
       oncontextmenu: (e) => { e.preventDefault(); select(j.id); menu({ x: e.clientX, y: e.clientY }, jobMenu()); },
     },
     h('span', { class: `state ${cls}`, title: label }, i ? icon(i) : icon('folder')),
-    h('span', { class: 'job-text', title: `${j.name}\n${label || lastRun(s)}` }, h('span', { class: 'ellipsis' }, j.name), h('small', { class: 'ellipsis' }, label || lastRun(s))),
+    h('span', { class: 'job-text', title: `${j.name}\n${label || lastRun(s)}` }, h('span', { class: 'ellipsis' }, j.name), text, busy && bar, busy && facts),
+    busy && button('', (e) => { e.stopPropagation(); stop(j.id); }, { icon: 'stop', cls: 'flat', title: `${t('action.stop')}: ${j.name}` }),
     isAutomatic(j) && h('span', { class: 'auto', title: automationText(j.automation) }, icon('clock')));
   };
   const grouped = new Set(groups.flatMap((g) => g.jobs));
@@ -233,6 +267,7 @@ function renderSidebar() {
   const rest = jobs.filter((j) => !grouped.has(j.id));
   if (groups.length && rest.length) out.push(h('div', { class: 'group' }, h('span', {}, t('window.other_jobs'))));
   $('jobs').replaceChildren(...out, ...rest.map(row));
+  renderProgress();
   $('side-tools').replaceChildren(button('', () => newJob(), { icon: 'plus', cls: 'flat', title: t('job.new'), key: 'Ctrl+N' }));
 }
 
@@ -455,8 +490,8 @@ function renderActions() {
     button(t('action.analyze'), () => run(false), { icon: 'analyze', disabled: busy || !ready, title: t('action.analyze.about'), key: 'Ctrl+A', cls: s.state === 'analyzed' ? '' : 'primary' }),
     button(t('action.synchronize'), () => run(true), { icon: 'sync', disabled: busy || !ready, title: s.state === 'analyzed' ? t('action.synchronize.plan') : t('action.synchronize.about'), key: 'Ctrl+S', cls: s.state === 'analyzed' ? 'primary' : '' }),
     busy && s.state !== 'waiting' && button(s.paused ? t('action.resume') : t('action.pause'), () => call('pause', { job: S.current, on: !s.paused }).then(() => tick(true)), { icon: s.paused ? 'play' : 'pause', title: s.paused ? t('action.resume.about') : t('action.pause.about') }),
-    busy ? button(t('action.stop'), stop, { icon: 'stop', key: 'Esc', title: t('action.stop.about') })
-      : (s.state !== 'idle' || results || S.overview?.messages.length > 0) && button(t('action.clear'), stop, { icon: 'clear', title: t('action.clear.about') }),
+    busy ? button(t('action.stop'), () => stop(), { icon: 'stop', key: 'Esc', title: t('action.stop.about') })
+      : (s.state !== 'idle' || results || S.overview?.messages.length > 0) && button(t('action.clear'), () => stop(), { icon: 'clear', title: t('action.clear.about') }),
     h('span', { class: `state-text ellipsis ${s.failed || s.state === 'failed' ? 'bad' : s.state}`, title: text }, text),
     S.info?.paused && h('span', { class: 'paused-note' }, icon('pause'), t('log.all_paused'), button(t('menu.resume_all'), () => pauseAll(false))),
   ].filter(Boolean));
@@ -533,22 +568,21 @@ function renderFooter() {
     return;
   }
   const parts = [];
-  let share = null;
+  const x = share(s);
   if (s.state === 'analyzing') {
     parts.push(h('span', {}, t('progress.read', { n: s.scanned })));
   } else {
-    share = s.bytes_total ? s.bytes_done / s.bytes_total : s.files_total ? s.files_done / s.files_total : 0;
-    parts.push(h('b', {}, `${Math.min(100, Math.floor(share * 100))}%`),
+    parts.push(h('b', {}, percent(x)),
       h('span', {}, t('progress.items', { done: s.files_done, n: s.files_total })),
       h('span', {}, t('progress.volume', { done: bytes(s.bytes_done), total: bytes(s.bytes_total) })));
     if (s.paused) parts.push(h('span', { class: 'bad' }, t('state.paused')));
     else if (s.rate) parts.push(h('span', {}, ltr(`${bytes(s.rate)}/s`)), h('span', {}, t('progress.left', { time: duration(s.seconds_left) })));
     if (s.failed) parts.push(h('span', { class: 'bad' }, t('progress.failed', { n: s.failed })));
   }
-  const fill = h('div', { class: `fill${share === null ? ' busy' : ''}` });
-  if (share !== null) fill.style.width = `${Math.min(100, share * 100)}%`;
+  const fill = h('div', { class: `fill${x === null ? ' busy' : ''}` });
+  if (x !== null) fill.style.width = `${Math.min(100, x * 100)}%`;
   f.replaceChildren(h('div', { class: 'facts' }, parts, h('span', { class: 'grow ellipsis dim', title: s.activity }, s.activity)),
-    h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': share === null ? undefined : Math.floor(share * 100) }, fill));
+    h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': x === null ? undefined : Math.floor(x * 100) }, fill));
 }
 
 // ---------------------------------------------------------------- log
@@ -880,7 +914,7 @@ addEventListener('keydown', (e) => {
   const act = (f) => { e.preventDefault(); closeMenu(); f(); };
   if (e.key === 'F5') return act(refreshAll);
   if (e.key === 'F1') return act(() => call('open_help'));
-  if (e.key === 'Escape' && !typing && active(S.current)) return act(stop);
+  if (e.key === 'Escape' && !typing && active(S.current)) return act(() => stop());
   if (!e.ctrlKey || e.altKey) return undefined;
   if (k === 'f') return act(() => find?.focus());
   if (k === 'o') return act(() => options());

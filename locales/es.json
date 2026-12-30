@@ -36,6 +36,8 @@
   "activity.deleting": "Eliminando {path}",
   "activity.waiting_for_lock": "Esperando a otros equipos",
   "activity.queued": "Esperando a «{name}», que usa el mismo disco o servidor",
+  "activity.queued.folder": "Esperando a «{name}», que usa la misma carpeta",
+  "activity.queued.limit": "Esperando a que termine una de las tareas en curso",
   "activity.checking": "Comprobando {path}",
   "activity.retry": "Nuevo intento en {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Desde, hasta",
   "transfers.limit.hours.about": "Todos los días. El periodo puede pasar de medianoche.",
   "transfers.jobs": "Varias tareas",
+  "transfers.jobs.about": "Las tareas que modifican la misma carpeta siempre se ejecutan una tras otra.",
+  "transfers.together": "Tareas al mismo tiempo",
+  "transfers.together.about": "Las demás esperan a que termine una. El modo automático depende del procesador y de la memoria libre.",
   "transfers.queue": "Las tareas del mismo disco se turnan",
   "transfers.queue.about": "Una tarea espera mientras otra usa el mismo disco o servidor de archivos, de modo que la primera termina antes. Las tareas en discos distintos se ejecutan al mismo tiempo. En un disco rápido, todas las tareas juntas pueden terminar antes sin esta opción.",
   "transfers.locked": "Archivos bloqueados",

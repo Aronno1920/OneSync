@@ -36,6 +36,8 @@
   "activity.deleting": "Đang xóa {path}",
   "activity.waiting_for_lock": "Đang chờ các máy tính khác",
   "activity.queued": "Đang chờ “{name}”, tác vụ này dùng cùng ổ đĩa hoặc máy chủ",
+  "activity.queued.folder": "Đang chờ “{name}”, tác vụ này dùng cùng thư mục",
+  "activity.queued.limit": "Đang chờ một trong các tác vụ đang chạy hoàn tất",
   "activity.checking": "Đang kiểm tra {path}",
   "activity.retry": "Thử lại sau {seconds} giây: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Từ, đến",
   "transfers.limit.hours.about": "Mỗi ngày. Khoảng này có thể kéo dài qua nửa đêm.",
   "transfers.jobs": "Nhiều tác vụ",
+  "transfers.jobs.about": "Các tác vụ thay đổi cùng một thư mục luôn chạy lần lượt.",
+  "transfers.together": "Số tác vụ cùng lúc",
+  "transfers.together.about": "Các tác vụ khác chờ đến khi có một tác vụ hoàn tất. Chế độ tự động phụ thuộc vào bộ xử lý và bộ nhớ trống.",
   "transfers.queue": "Các tác vụ trên cùng ổ đĩa chạy lần lượt",
   "transfers.queue.about": "Một tác vụ sẽ chờ khi tác vụ khác đang dùng cùng ổ đĩa hoặc máy chủ tệp, nhờ đó tác vụ đầu tiên hoàn tất sớm hơn. Các tác vụ trên những ổ đĩa khác nhau chạy đồng thời. Trên ổ đĩa nhanh, tất cả tác vụ cùng nhau có thể hoàn tất sớm hơn nếu tắt cài đặt này.",
   "transfers.locked": "Tệp bị khóa",

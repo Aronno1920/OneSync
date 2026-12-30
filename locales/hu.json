@@ -36,6 +36,8 @@
   "activity.deleting": "Törlés: {path}",
   "activity.waiting_for_lock": "Várakozás más számítógépekre",
   "activity.queued": "Várakozás erre: „{name}”, amely ugyanazt a lemezt vagy kiszolgálót használja",
+  "activity.queued.folder": "Várakozás erre: „{name}”, amely ugyanazt a mappát használja",
+  "activity.queued.limit": "Várakozás, amíg az egyik futó feladat befejeződik",
   "activity.checking": "Ellenőrzés: {path}",
   "activity.retry": "Újabb kísérlet {seconds} mp múlva: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Ettől, eddig",
   "transfers.limit.hours.about": "Minden nap. Az időszak éjfélen át is tarthat.",
   "transfers.jobs": "Több feladat",
+  "transfers.jobs.about": "Az ugyanazt a mappát módosító feladatok mindig egymás után futnak.",
+  "transfers.together": "Egyszerre futó feladatok",
+  "transfers.together.about": "A többi megvárja, amíg az egyik befejeződik. Az automatikus érték a processzortól és a szabad memóriától függ.",
   "transfers.queue": "Az azonos lemezen lévő feladatok egymás után futnak",
   "transfers.queue.about": "Egy feladat vár, amíg egy másik ugyanazt a lemezt vagy fájlkiszolgálót használja, így az első hamarabb elkészül. A különböző lemezeken lévő feladatok egyszerre futnak. Gyors lemezen az összes feladat együtt hamarabb elkészülhet e beállítás nélkül.",
   "transfers.locked": "Zárolt fájlok",

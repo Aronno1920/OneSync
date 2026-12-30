@@ -36,6 +36,8 @@
   "activity.deleting": "Eliminazione di {path}",
   "activity.waiting_for_lock": "In attesa di altri computer",
   "activity.queued": "In attesa di \"{name}\", che usa lo stesso disco o server",
+  "activity.queued.folder": "In attesa di \"{name}\", che usa la stessa cartella",
+  "activity.queued.limit": "In attesa che termini una delle attività in corso",
   "activity.checking": "Controllo di {path}",
   "activity.retry": "Nuovo tentativo tra {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Da, a",
   "transfers.limit.hours.about": "Ogni giorno. Il periodo può superare la mezzanotte.",
   "transfers.jobs": "Più attività",
+  "transfers.jobs.about": "Le attività che modificano la stessa cartella vengono sempre eseguite una dopo l'altra.",
+  "transfers.together": "Attività contemporanee",
+  "transfers.together.about": "Le altre aspettano che una sia terminata. La scelta automatica dipende dal processore e dalla memoria libera.",
   "transfers.queue": "Le attività sullo stesso disco si alternano",
   "transfers.queue.about": "Un'attività attende finché un'altra usa lo stesso disco o file server, così la prima termina prima. Le attività su dischi diversi vengono eseguite contemporaneamente. Su un disco veloce, tutte le attività insieme possono terminare prima senza questa opzione.",
   "transfers.locked": "File bloccati",

@@ -36,6 +36,8 @@
   "activity.deleting": "Brisanje: {path}",
   "activity.waiting_for_lock": "Čekanje na druga računala",
   "activity.queued": "Čekanje na „{name}”, koji koristi isti disk ili poslužitelj",
+  "activity.queued.folder": "Čekanje na „{name}”, koji koristi istu mapu",
+  "activity.queued.limit": "Čekanje da završi jedan od pokrenutih zadataka",
   "activity.checking": "Provjera: {path}",
   "activity.retry": "Novi pokušaj za {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Od, do",
   "transfers.limit.hours.about": "Svaki dan. Razdoblje može prelaziti ponoć.",
   "transfers.jobs": "Više zadataka",
+  "transfers.jobs.about": "Zadaci koji mijenjaju istu mapu uvijek se izvode jedan za drugim.",
+  "transfers.together": "Zadaci istodobno",
+  "transfers.together.about": "Ostali čekaju dok jedan ne završi. Automatski odabir ovisi o procesoru i slobodnoj memoriji.",
   "transfers.queue": "Zadaci na istom disku izmjenjuju se",
   "transfers.queue.about": "Zadatak čeka dok drugi koristi isti disk ili datotečni poslužitelj, pa prvi završava ranije. Zadaci na različitim diskovima izvode se istodobno. Na brzom disku svi zadaci zajedno mogu završiti ranije bez ove postavke.",
   "transfers.locked": "Zaključane datoteke",

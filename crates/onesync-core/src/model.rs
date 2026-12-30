@@ -94,8 +94,11 @@ pub struct Transfers {
     /// Continue interrupted transfers over a network or to removable drives.
     pub resume: bool,
     pub limit: SpeedLimit,
-    /// Jobs that use the same disk take turns, see `queue`.
-    pub queue: bool,
+    /// Jobs at the same time, see `queue`. 0 means automatic.
+    pub jobs: usize,
+    /// Jobs that use the same disk take turns. Up to version 1.4.0, this was called `queue` and
+    /// was on unless somebody switched it off, so what is stored under that name says nothing.
+    pub take_turns: bool,
     /// Read files that other programs have locked from a shadow copy, see `shadow`.
     pub shadow: bool,
 }
@@ -111,7 +114,8 @@ impl Default for Transfers {
             cache: Cache::Automatic,
             resume: true,
             limit: SpeedLimit::default(),
-            queue: true,
+            jobs: 0,
+            take_turns: false,
             shadow: true,
         }
     }

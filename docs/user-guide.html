@@ -183,7 +183,7 @@ _ONESYNC\Versioning\Modified\2026-12-27_14-05-00\Reports\June.docx</code></pre>
 <li><b>Interruptions:</b> large files go on where they stopped, even after a crash or when the connection was lost. Until a file is complete, the old version stays in place.</li>
 <li><b>Changed large files:</b> on SFTP servers that support it, S3 and OneSync on another computer, only the changed parts are sent.</li>
 <li><b>Leaving something for others:</b> under <b>Options &gt; Transfers</b> you can limit the speed, all day or only at certain times.</li>
-<li><b>Several jobs:</b> jobs that use the same disk or file server take turns, so the first one is finished sooner. Jobs on different disks run at the same time. A job that waits shows <b>Waiting for its turn</b> and the name of the other job. A job that is paused or has a question holds up nobody. To start all jobs at once, turn off <b>Jobs on the same disk take turns</b> under <b>Options &gt; Transfers</b>. On a fast disk, all of them together may then be done sooner.</li>
+<li><b>Several jobs:</b> they run at the same time. The list shows how far each one has come, and its <b>Stop</b> button ends only that job. Jobs that change the same folder run one after the other. A job that waits shows <b>Waiting for its turn</b> and the reason. Under <b>Options &gt; Transfers</b> you can set how many <b>Jobs at the same time</b> are allowed. If your files are on a single hard disk, <b>Jobs on the same disk take turns</b> may be faster.</li>
 <li><b>Files that another program has locked,</b> such as the data file of a mail program: OneSync reads them from a shadow copy of the drive, as they were at that moment. Windows makes one only for administrators, so right-click OneSync and choose <b>Run as administrator</b>. Otherwise these files are skipped and copied next time. The same applies to files that are less than an hour old, because they are probably still being written. For a database, use its own backup as well: it is the only way to be sure that everything in it belongs together.</li>
 <li><b>Which way was chosen</b> is in the log if <b>Detail</b> is set to <b>Everything</b> under <b>Options &gt; Event log</b>.</li>
 </ul>
@@ -237,7 +237,7 @@ onesync-cli --service remove</code></pre>
 <tr><td>General</td><td>Language, start with Windows, Windows service, closing the window, notifications</td></tr>
 <tr><td>User interface</td><td>Light or dark colors, how paths are shown</td></tr>
 <tr><td>Event log</td><td>How many messages the window shows, and how detailed they are</td></tr>
-<tr><td>Transfers</td><td>Speed limit, how files are copied, whether jobs take turns, locked files</td></tr>
+<tr><td>Transfers</td><td>Speed limit, how files are copied, how many jobs run at the same time, locked files</td></tr>
 <tr><td>General actions</td><td>Commands before and after every job</td></tr>
 <tr><td>Jobs and groups</td><td>Order of the jobs, groups to start together</td></tr>
 <tr><td>Synchronization rules</td><td>Direction, deletions, comparing and copying</td></tr>

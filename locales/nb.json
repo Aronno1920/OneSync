@@ -36,6 +36,8 @@
   "activity.deleting": "Sletter {path}",
   "activity.waiting_for_lock": "Venter på andre datamaskiner",
   "activity.queued": "Venter på «{name}», som bruker den samme disken eller serveren",
+  "activity.queued.folder": "Venter på «{name}», som bruker den samme mappen",
+  "activity.queued.limit": "Venter til en av jobbene som kjører, er ferdig",
   "activity.checking": "Kontrollerer {path}",
   "activity.retry": "Nytt forsøk om {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Fra, til",
   "transfers.limit.hours.about": "Hver dag. Perioden kan gå over midnatt.",
   "transfers.jobs": "Flere jobber",
+  "transfers.jobs.about": "Jobber som endrer den samme mappen, kjører alltid etter hverandre.",
+  "transfers.together": "Jobber samtidig",
+  "transfers.together.about": "De andre venter til en er ferdig. Automatisk avhenger av prosessoren og ledig minne.",
   "transfers.queue": "Jobber på samme disk kjører etter tur",
   "transfers.queue.about": "En jobb venter mens en annen bruker den samme disken eller filserveren, slik at den første blir ferdig tidligere. Jobber på forskjellige disker kjører samtidig. På en rask disk kan alle jobbene til sammen bli ferdige tidligere uten denne innstillingen.",
   "transfers.locked": "Låste filer",

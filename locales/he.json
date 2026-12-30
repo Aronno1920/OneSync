@@ -36,6 +36,8 @@
   "activity.deleting": "מחיקת \u2068{path}\u2069",
   "activity.waiting_for_lock": "המתנה למחשבים אחרים",
   "activity.queued": "המתנה למשימה \"\u2068{name}\u2069\", שמשתמשת באותו דיסק או שרת",
+  "activity.queued.folder": "המתנה למשימה \"\u2068{name}\u2069\", שמשתמשת באותה תיקייה",
+  "activity.queued.limit": "המתנה לסיום אחת המשימות הפועלות",
   "activity.checking": "בדיקת \u2068{path}\u2069",
   "activity.retry": "ניסיון חוזר בעוד {seconds} שנ': {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "מ-, עד",
   "transfers.limit.hours.about": "בכל יום. פרק הזמן יכול להימשך אחרי חצות.",
   "transfers.jobs": "כמה משימות",
+  "transfers.jobs.about": "משימות שמשנות את אותה תיקייה פועלות תמיד בזו אחר זו.",
+  "transfers.together": "משימות בו-זמנית",
+  "transfers.together.about": "האחרות ממתינות עד שאחת תסתיים. הבחירה האוטומטית תלויה במעבד ובזיכרון הפנוי.",
   "transfers.queue": "משימות באותו דיסק פועלות בזו אחר זו",
   "transfers.queue.about": "משימה ממתינה כל עוד משימה אחרת משתמשת באותו דיסק או שרת קבצים, וכך הראשונה מסתיימת מוקדם יותר. משימות בדיסקים שונים פועלות בו-זמנית. בדיסק מהיר ייתכן שכל המשימות יחד יסתיימו מוקדם יותר בלי הגדרה זו.",
   "transfers.locked": "קבצים נעולים",

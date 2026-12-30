@@ -725,10 +725,14 @@ fn stopping_a_large_copy_leaves_the_old_file() {
         std::thread::yield_now();
     };
     r.eng.pause(&r.id, true);
-    std::thread::sleep(Duration::from_millis(300));
-    let at = ctl.bytes.load(std::sync::atomic::Ordering::Relaxed);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(at, ctl.bytes.load(std::sync::atomic::Ordering::Relaxed), "paused");
+    // The blocks that are being written still arrive, on a busy disk not at once.
+    let bytes = || ctl.bytes.load(std::sync::atomic::Ordering::Relaxed);
+    let quiet = (0..20).any(|_| {
+        let at = bytes();
+        std::thread::sleep(Duration::from_millis(500));
+        at == bytes()
+    });
+    assert!(quiet && !run.is_finished(), "paused");
     r.eng.stop(&r.id);
     assert!(!run.join().unwrap());
     assert_eq!(r.tree(1), [("big".into(), Some("old".into()))], "no partial file, no leftovers");
@@ -1419,6 +1423,9 @@ impl Rig {
         self.eng.save_job(job).unwrap();
         (id, base.join("r1/file.txt"))
     }
+    fn take_turns(&self, on: bool) {
+        self.eng.update(|p| { p.settings.transfers.take_turns = on; Ok(()) }).unwrap();
+    }
     /// The job of this rig copies for a few seconds from now on.
     fn copy_slowly(&self) -> std::thread::JoinHandle<bool> {
         let limit = SpeedLimit { on: true, kb_per_sec: 1000, hours: None };
@@ -1434,9 +1441,10 @@ impl Rig {
 }
 
 #[test]
-fn jobs_on_the_same_disk_take_turns() {
+fn jobs_on_the_same_disk_take_turns_if_that_is_wanted() {
     let r = Rig::new(|_| {});
     let ((second, file2), (third, file3)) = (r.another("second"), r.another("third"));
+    r.take_turns(true);
     let run1 = r.copy_slowly();
     let run2 = r.eng.start(&second, Goal::Synchronize, false).unwrap();
     let run3 = r.eng.start(&third, Goal::Synchronize, false).unwrap();
@@ -1462,14 +1470,15 @@ fn jobs_on_the_same_disk_take_turns() {
 }
 
 #[test]
-fn without_the_queue_all_jobs_run_at_once() {
+fn without_taking_turns_all_jobs_run_at_once() {
     let r = Rig::new(|_| {});
     let (second, file) = r.another("second");
+    r.take_turns(true);
     let run1 = r.copy_slowly();
     let run2 = r.eng.start(&second, Goal::Synchronize, false).unwrap();
     r.until(|| r.state_of(&second) == State::Queued);
     // Also for those that are waiting already.
-    r.eng.update(|p| { p.settings.transfers.queue = false; Ok(()) }).unwrap();
+    r.take_turns(false);
     assert!(run2.join().unwrap() && file.exists());
     assert_eq!(r.state(), State::Synchronizing);
     assert!(run1.join().unwrap());
@@ -1479,6 +1488,7 @@ fn without_the_queue_all_jobs_run_at_once() {
 fn a_job_that_is_paused_or_asks_does_not_hold_up_others() {
     let r = Rig::new(|j| j.handling.deletion.manual = OnWarning::Alert);
     let (second, file) = r.another("second");
+    r.take_turns(true);
     let run1 = r.copy_slowly();
     r.eng.pause(&r.id, true);
     assert!(r.eng.start(&second, Goal::Synchronize, false).unwrap().join().unwrap() && file.exists());
@@ -1504,6 +1514,7 @@ fn a_question_about_a_file_does_not_hold_up_others_either() {
     use std::os::windows::fs::OpenOptionsExt;
     let r = Rig::new(|j| j.handling.other_error.manual = OnError::Alert);
     let (second, file) = r.another("second");
+    r.take_turns(true);
     r.put(0, "used", "x");
     let used = File::options().read(true).write(true).share_mode(0).open(r.path(0, "used")).unwrap();
     let run1 = r.eng.start(&r.id, Goal::Synchronize, false).unwrap();

@@ -36,6 +36,8 @@
   "activity.deleting": "Odstraňování {path}",
   "activity.waiting_for_lock": "Čekání na jiné počítače",
   "activity.queued": "Čekání na úlohu „{name}“, která používá stejný disk nebo server",
+  "activity.queued.folder": "Čekání na úlohu „{name}“, která používá stejnou složku",
+  "activity.queued.limit": "Čekání na dokončení některé ze spuštěných úloh",
   "activity.checking": "Kontrola {path}",
   "activity.retry": "Další pokus za {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Od, do",
   "transfers.limit.hours.about": "Každý den. Doba může přesahovat půlnoc.",
   "transfers.jobs": "Více úloh",
+  "transfers.jobs.about": "Úlohy, které mění stejnou složku, běží vždy jedna po druhé.",
+  "transfers.together": "Úlohy současně",
+  "transfers.together.about": "Ostatní čekají, až některá skončí. Automatická volba závisí na procesoru a volné paměti.",
   "transfers.queue": "Úlohy na stejném disku se střídají",
   "transfers.queue.about": "Úloha čeká, dokud jiná používá stejný disk nebo souborový server, takže první je hotová dříve. Úlohy na různých discích běží současně. Na rychlém disku mohou být všechny úlohy dohromady hotové dříve bez tohoto nastavení.",
   "transfers.locked": "Uzamčené soubory",

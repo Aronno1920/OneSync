@@ -264,9 +264,12 @@ mod sys {
     use super::*;
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
+    use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_NOT_CONNECTED};
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        NetApiBufferFree, NetUseEnum, MAX_PREFERRED_LENGTH, USE_INFO_1,
+    };
     use windows_sys::Win32::NetworkManagement::WNet::{
-        WNetAddConnection2W, NETRESOURCEW, RESOURCETYPE_DISK,
+        WNetAddConnection2W, WNetCancelConnection2W, NETRESOURCEW, RESOURCETYPE_DISK,
     };
     use windows_sys::Win32::Security::Authorization::{
         GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
@@ -374,25 +377,105 @@ mod sys {
         Ok(())
     }
 
+    /// Windows has one account at a time for all shares of a server, and refuses another one.
+    const OTHER_ACCOUNT: u32 = 1219;
+
     /// Log on to a network share with specific credentials for this session only.
+    ///
+    /// Connections stay when nobody needs them any more: from the Explorer, from another program,
+    /// or from OneSync itself with the account that was entered before. One of those must not keep
+    /// this account out until the user logs off, so it is closed, but only if nothing is lost.
     pub fn connect_share(path: &str, login: &str, password: &str) -> Result<()> {
         let mut parts = path.trim_start_matches('\\').split('\\');
         let (Some(server), Some(share)) = (parts.next(), parts.next()) else {
             return Err(Error::other(text!("error.no_share", path = path)));
         };
-        let mut remote = wide(format!(r"\\{server}\{share}"));
-        let (user, pass) = (wide(login), wide(password));
+        let remote = format!(r"\\{server}\{share}");
+        let mut rc = connect(&remote, Some((login, password)));
+        if rc == OTHER_ACCOUNT {
+            // One after the other, or two threads would close each other's new connections.
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock();
+            rc = connect(&remote, Some((login, password)));
+            if rc == OTHER_ACCOUNT {
+                let in_the_way = |name| Error::Network(text!("error.other_account", server = name));
+                if is_used_otherwise(server, login) {
+                    return Err(in_the_way(format!(r"\\{server}")));
+                }
+                disconnect(server).map_err(in_the_way)?;
+                rc = connect(&remote, Some((login, password)));
+                if rc == OTHER_ACCOUNT {
+                    return Err(in_the_way(format!(r"\\{server}")));
+                }
+            }
+        }
+        match rc {
+            0 => Ok(()),
+            _ => Err(Error::io(std::io::Error::from_raw_os_error(rc as i32), path)),
+        }
+    }
+
+    /// With the account of the user if there is no other one. Returns the code of Windows.
+    pub(super) fn connect(remote: &str, account: Option<(&str, &str)>) -> u32 {
+        let mut remote = wide(remote);
+        let account = account.map(|(login, password)| (wide(login), wide(password)));
+        let (user, pass) = account.as_ref().map_or((std::ptr::null(), std::ptr::null()), |(u, p)| (u.as_ptr(), p.as_ptr()));
         // SAFETY: an all-zero NETRESOURCEW is valid; strings outlive the call.
-        let rc = unsafe {
+        unsafe {
             let mut r: NETRESOURCEW = std::mem::zeroed();
             r.dwType = RESOURCETYPE_DISK;
             r.lpRemoteName = remote.as_mut_ptr();
-            WNetAddConnection2W(&r, pass.as_ptr(), user.as_ptr(), 0)
-        };
-        match rc {
-            0 => Ok(()),
-            1219 => Err(Error::Network(text!("error.other_account", server = format!(r"\\{server}")))),
-            _ => Err(Error::io(std::io::Error::from_raw_os_error(rc as i32), path)),
+            WNetAddConnection2W(&r, pass, user, 0)
+        }
+    }
+
+    /// Close the connections to a server, unless one of them is in use or has a drive letter.
+    /// Then nothing is closed, and its name is returned.
+    pub(super) fn disconnect(server: &str) -> std::result::Result<(), String> {
+        let is_there = |c: &Connection| c.share.trim_start_matches('\\').split('\\').next().is_some_and(|s| s.eq_ignore_ascii_case(server));
+        let all: Vec<_> = connections().into_iter().filter(is_there).collect();
+        // Windows does not refuse to close a connection with open files, not even without force.
+        // The account would remain until they are closed, but other programs could lose it.
+        if let Some(c) = all.iter().find(|c| !c.letter.is_empty() || c.open > 0) {
+            return Err(if c.letter.is_empty() { c.share.clone() } else { format!("{} ({})", c.share, c.letter) });
+        }
+        for c in all {
+            let name = wide(&c.share);
+            // SAFETY: `name` is null-terminated.
+            if !matches!(unsafe { WNetCancelConnection2W(name.as_ptr(), 0, 0) }, 0 | ERROR_NOT_CONNECTED) {
+                return Err(c.share);
+            }
+        }
+        Ok(())
+    }
+
+    /// A connection of the user to a share of Windows.
+    struct Connection {
+        /// Such as `Z:`, or empty.
+        letter: String,
+        share: String,
+        /// How many files and folders all programs together have open there.
+        open: u32,
+    }
+
+    fn connections() -> Vec<Connection> {
+        let (mut list, mut count, mut total) = (std::ptr::null_mut(), 0u32, 0u32);
+        // SAFETY: all out pointers are valid. Windows allocates the list with `count` structures,
+        // whose strings are null-terminated or null, and it is released after its last use.
+        unsafe {
+            let rc = NetUseEnum(std::ptr::null(), 1, &mut list, MAX_PREFERRED_LENGTH, &mut count, &mut total, std::ptr::null_mut());
+            if rc != 0 || list.is_null() {
+                return Vec::new();
+            }
+            let text = |p: *const u16| match p.is_null() {
+                true => String::new(),
+                false => String::from_utf16_lossy(std::slice::from_raw_parts(p, (0..).take_while(|n| *p.add(*n) != 0).count())),
+            };
+            let all = std::slice::from_raw_parts(list.cast::<USE_INFO_1>(), count as usize);
+            let out = all.iter().map(|c| Connection { letter: text(c.ui1_local), share: text(c.ui1_remote), open: c.ui1_refcount });
+            let out = out.collect();
+            NetApiBufferFree(list.cast());
+            out
         }
     }
 
@@ -509,7 +592,37 @@ mod sys {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::sys::share_instead;
+    use super::sys::{connect, connect_share, disconnect, share_instead};
+    use super::{Logons, Location};
+    use crate::error::Error;
+
+    /// With the shares that every Windows has for administrators, on this computer. Whether the
+    /// other account is let in does not matter: Windows looks at its password only if no other
+    /// connection is in the way.
+    #[test]
+    fn a_connection_that_nobody_needs_does_not_keep_another_account_out() {
+        let share = r"\\127.0.0.1\C$";
+        if connect(share, None) != 0 {
+            return println!("skipped: this user has no access to {share}");
+        }
+        let other = || connect_share(r"\\127.0.0.1\C$\Windows", "OneSyncNobody", "wrong").unwrap_err().to_string();
+        let refused = Error::Network(crate::text!("error.other_account", server = r"\\127.0.0.1")).to_string();
+
+        let location = Location::Folder { path: share.into(), login: "Somebody".into(), password: String::new() };
+        let running = Logons::of([&location]);
+        assert_eq!(other(), refused, "a job is running with it");
+        drop(running);
+
+        let file = std::fs::File::open(r"\\127.0.0.1\C$\Windows\win.ini").unwrap();
+        assert_eq!(other(), refused.replace("127.0.0.1", r"127.0.0.1\C$"), "a file is open");
+        assert_eq!(other(), refused.replace("127.0.0.1", r"127.0.0.1\C$"), "and nothing was closed");
+        drop(file);
+
+        assert!(std::path::Path::new(share).is_dir());
+        let e = other();
+        assert!(!e.contains("different account") && e.contains(r"C$\Windows"), "the account itself was tried: {e}");
+        disconnect("127.0.0.1").unwrap();
+    }
 
     #[test]
     fn letters_of_shares_are_replaced_only_if_they_are_missing() {

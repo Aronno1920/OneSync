@@ -36,6 +36,8 @@
   "activity.deleting": "Usuwanie {path}",
   "activity.waiting_for_lock": "Oczekiwanie na inne komputery",
   "activity.queued": "Oczekiwanie na „{name}”, które używa tego samego dysku lub serwera",
+  "activity.queued.folder": "Oczekiwanie na „{name}”, które używa tego samego folderu",
+  "activity.queued.limit": "Oczekiwanie na zakończenie jednego z działających zadań",
   "activity.checking": "Sprawdzanie {path}",
   "activity.retry": "Ponowna próba za {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Od, do",
   "transfers.limit.hours.about": "Codziennie. Okres może przekraczać północ.",
   "transfers.jobs": "Kilka zadań",
+  "transfers.jobs.about": "Zadania zmieniające ten sam folder zawsze działają jedno po drugim.",
+  "transfers.together": "Zadania jednocześnie",
+  "transfers.together.about": "Pozostałe czekają, aż któreś się zakończy. Wybór automatyczny zależy od procesora i wolnej pamięci.",
   "transfers.queue": "Zadania na tym samym dysku działają po kolei",
   "transfers.queue.about": "Zadanie czeka, dopóki inne używa tego samego dysku lub serwera plików, dzięki czemu pierwsze kończy się wcześniej. Zadania na różnych dyskach działają jednocześnie. Na szybkim dysku wszystkie zadania razem mogą zakończyć się wcześniej bez tego ustawienia.",
   "transfers.locked": "Zablokowane pliki",

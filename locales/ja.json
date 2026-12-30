@@ -36,6 +36,8 @@
   "activity.deleting": "{path} を削除しています",
   "activity.waiting_for_lock": "ほかのコンピューターを待っています",
   "activity.queued": "同じディスクまたはサーバーを使用している「{name}」を待っています",
+  "activity.queued.folder": "同じフォルダーを使用している「{name}」を待っています",
+  "activity.queued.limit": "実行中のジョブのいずれかが終わるのを待っています",
   "activity.checking": "{path} を検査しています",
   "activity.retry": "{seconds} 秒後に再試行します: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "開始、終了",
   "transfers.limit.hours.about": "毎日。時間帯は午前 0 時をまたいでもかまいません。",
   "transfers.jobs": "複数のジョブ",
+  "transfers.jobs.about": "同じフォルダーを変更するジョブは、常に順番に実行されます。",
+  "transfers.together": "同時に実行するジョブ",
+  "transfers.together.about": "残りのジョブは、どれかが終わるまで待ちます。自動の場合は、プロセッサと空きメモリによって決まります。",
   "transfers.queue": "同じディスクのジョブは順番に実行する",
   "transfers.queue.about": "別のジョブが同じディスクまたはファイル サーバーを使用している間、ジョブは待機するため、最初のジョブが早く終わります。異なるディスクのジョブは同時に実行されます。高速なディスクでは、この設定がない方がすべてのジョブが早く終わることがあります。",
   "transfers.locked": "ロックされたファイル",

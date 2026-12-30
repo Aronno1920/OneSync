@@ -36,6 +36,8 @@
   "activity.deleting": "{path} verwijderen",
   "activity.waiting_for_lock": "Wachten op andere computers",
   "activity.queued": "Wachten op \"{name}\", die dezelfde schijf of server gebruikt",
+  "activity.queued.folder": "Wachten op \"{name}\", die dezelfde map gebruikt",
+  "activity.queued.limit": "Wachten tot een van de lopende taken klaar is",
   "activity.checking": "{path} controleren",
   "activity.retry": "Nieuwe poging over {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "Van, tot",
   "transfers.limit.hours.about": "Elke dag. De periode mag voorbij middernacht lopen.",
   "transfers.jobs": "Meerdere taken",
+  "transfers.jobs.about": "Taken die dezelfde map wijzigen, worden altijd na elkaar uitgevoerd.",
+  "transfers.together": "Taken tegelijk",
+  "transfers.together.about": "De andere wachten tot er een klaar is. Automatisch hangt af van de processor en het vrije geheugen.",
   "transfers.queue": "Taken op dezelfde schijf wisselen elkaar af",
   "transfers.queue.about": "Een taak wacht zolang een andere dezelfde schijf of bestandsserver gebruikt, zodat de eerste eerder klaar is. Taken op verschillende schijven worden tegelijk uitgevoerd. Op een snelle schijf kunnen alle taken samen eerder klaar zijn zonder deze instelling.",
   "transfers.locked": "Vergrendelde bestanden",

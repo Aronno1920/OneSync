@@ -13,7 +13,7 @@ use crate::locks;
 use crate::once;
 use crate::model::{ErrorClass, Job, KeepIn, Location, LogLevel, OnError, OnWarning, WarningClass};
 use crate::plan::{self, Action, Item, ItemStatus, Plan, Progress, Question, Rules, SideState};
-use crate::queue::{self, Queue, Rest, Turn};
+use crate::queue::{self, Needs, Queue, Rest, Turn, Use, Why};
 use crate::scan::{self, Scan};
 use crate::storage::{self, checksum, Caps, Control, Entry, Kind, SharedStorage, Storage};
 use crate::text;
@@ -23,12 +23,14 @@ use crate::transfer::limit::Limiter;
 use crate::transfer::retry;
 use crate::transfer::select::Route;
 use crate::transfer::sum::Sum;
+use crate::vars;
 use crate::versioning::Reason;
 use crate::watch::system::is_being_written;
 use chrono::{DateTime, Local};
 use parking_lot::{Condvar, Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,7 +39,7 @@ use std::time::{Duration, Instant};
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Idle,
-    /// Another job uses the same disk. It goes on by itself, see `queue`.
+    /// Another job has to finish first. It goes on by itself, see `queue`.
     Queued,
     Analyzing,
     /// Plan ready for review.
@@ -424,12 +426,16 @@ impl Session {
         queue.enter(name, &self.control(), &self.resting)
     }
 
-    /// Wait until no other job uses the disks of this one.
-    fn take_turn(&self, eng: &Engine, job: &Job, turn: &Turn) -> Result<()> {
+    /// Wait until no other job is in the way of this one.
+    fn take_turn(&self, eng: &Engine, job: &Job, goal: Goal, turn: &Turn) -> Result<()> {
         let next = self.state();
         let mut told = false;
-        let result = turn.wait(disks(job), |other| {
-            let why = text!("activity.queued", name = other);
+        let result = turn.wait(needs(job, goal), |other, why| {
+            let why = match why {
+                Why::Folder => text!("activity.queued.folder", name = other),
+                Why::Disk => text!("activity.queued", name = other),
+                Why::Limit => text!("activity.queued.limit"),
+            };
             *self.activity.lock() = why.clone();
             *self.state.lock() = State::Queued;
             if !std::mem::replace(&mut told, true) {
@@ -445,7 +451,7 @@ impl Session {
         result
     }
 
-    /// Other jobs may use the disks as long as this exists and no file is being copied.
+    /// Others may run in place of this job as long as this exists and no file is being copied.
     fn rest(&self) -> Rest<'_> {
         queue::rest(&self.resting)
     }
@@ -468,7 +474,8 @@ impl Session {
                 return false;
             }
         };
-        let ready = self.take_turn(eng, &job, &turn);
+        let ready = self.take_turn(eng, &job, goal, &turn);
+        let _logons = storage::Logons::of(job.roots.iter().map(|r| &r.location));
         // Not before, because paths may contain the date, and the history shows how long it took.
         let started = Local::now();
         let result = ready.and_then(|()| self.run_inner(eng, &job, goal, started, turn));
@@ -592,6 +599,25 @@ impl Session {
         success
     }
 
+    /// The thread of a run has ended in the middle, because of an error in the program.
+    pub(crate) fn broke_down(&self, eng: &Engine, automatic: bool) -> bool {
+        let e = Error::other(text!("error.internal"));
+        self.could_not_run(eng, &e);
+        if let Some(job) = eng.job(&self.job_id) {
+            eng.finished(&job, automatic, false, e.text());
+        }
+        false
+    }
+
+    /// End a run that has begun but cannot go on.
+    pub(crate) fn could_not_run(&self, eng: &Engine, e: &Error) {
+        *self.activity.lock() = Text::default();
+        *self.sync_started.lock() = None;
+        *self.end.lock() = End::Failed { passing: may_pass(e) };
+        self.note(eng, LogLevel::Error, e);
+        self.finish(eng, State::Failed);
+    }
+
     fn finish(&self, eng: &Engine, state: State) {
         if state != State::Analyzed {
             // Nobody waits for these answers any more.
@@ -634,16 +660,20 @@ impl Session {
                 eng.changed(&self.job_id);
                 eng.attention(job);
             }
-            for id in open {
-                if self.wait_answer(id)? == Choice::Stop {
-                    return Err(Error::Cancelled);
+            if asked {
+                // Nothing has been changed yet, and the answers may take days. Every file is
+                // looked at again before it is changed.
+                drop(turn);
+                for id in open {
+                    if self.wait_answer(id)? == Choice::Stop {
+                        return Err(Error::Cancelled);
+                    }
                 }
+                turn = self.get_in_line(&eng.queue, &job.name);
             }
             *self.state.lock() = State::Synchronizing;
             if asked {
-                // Another job may have started meanwhile.
-                turn = self.get_in_line(&eng.queue, &job.name);
-                self.take_turn(eng, job, &turn)?;
+                self.take_turn(eng, job, goal, &turn)?;
             }
         }
         eng.log.add(LogLevel::Brief, text!("log.sync_started", job = job.name.as_str()));
@@ -1360,22 +1390,43 @@ impl Session {
     }
 }
 
-/// The disks and file servers that a job uses, as far as they can be found out at once. This says
-/// nothing about whether the folders can be reached; the analysis finds that out.
-fn disks(job: &Job) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for r in &job.roots {
-        let name = match &r.location {
+/// The folders, disks and file servers that a job uses, as far as they can be found out at once.
+/// This says nothing about whether the folders can be reached; the analysis finds that out.
+fn needs(job: &Job, goal: Goal) -> Needs {
+    let mut out = Needs::default();
+    let now = Local::now();
+    let expand = |path: &str| vars::expand_path(path, now).unwrap_or_else(|_| path.into());
+    let is_server = |path: &str| path.starts_with(r"\\") && !path.starts_with(r"\\?\") && !path.starts_with(r"\\.\");
+    for (i, r) in job.roots.iter().enumerate().filter(|(_, r)| r.location.is_configured()) {
+        let (folder, disk) = match &r.location {
             // Looking at a server that is switched off can take very long, and its name is known.
-            Location::Folder { path, .. } if path.starts_with(r"\\") && !path.starts_with(r"\\?\") && !path.starts_with(r"\\.\") => {
-                path.split('\\').nth(2).map(str::to_lowercase)
+            Location::Folder { path, .. } if is_server(path) => {
+                (normal(&expand(path)), path.split('\\').nth(2).map(str::to_lowercase))
             }
             Location::Folder { .. } | Location::Removable { .. } => {
-                storage::open(&r.location, Local::now()).ok().and_then(|(st, _)| st.place().shared().map(String::from))
+                // A drive that is not there keeps nobody from anything.
+                let Ok((st, _)) = storage::open(&r.location, now) else { continue };
+                let behind = st.display();
+                let folder = if is_server(&behind) { normal(&behind) } else { real_path(&st) };
+                (folder, st.place().shared().map(String::from))
             }
-            _ => None,
+            // Below the folder of the login, unless the path begins at the top.
+            Location::Sftp { host, port, path, .. } if path.starts_with('/') => (normal(&format!("sftp://{host}:{port}{}", expand(path))), None),
+            Location::S3 { endpoint, .. } => (normal(&format!("{endpoint}|{}", expand(&r.location.display()))), None),
+            other => (normal(&expand(&other.display())), None),
         };
-        out.extend(name.filter(|n| !n.is_empty() && !out.contains(n)));
+        let changes = goal == Goal::Synchronize && job.source != Some(i);
+        out.folders.push((folder, if changes { Use::Changes } else { Use::Reads }));
+        out.logons.extend(storage::logon(&r.location));
+        out.disks.extend(disk.filter(|n| !n.is_empty() && !out.disks.contains(n)));
+    }
+    for p in [&job.versioning.deleted, &job.versioning.modified] {
+        if goal == Goal::Synchronize && p.keep == KeepIn::Custom && !p.folder.trim().is_empty() {
+            // Looking at a server before the logon would connect to it with the wrong account.
+            let there = if is_server(p.folder.trim()) { None } else { on_disk(Path::new(&p.folder)) };
+            let folder = there.unwrap_or_else(|| normal(&p.folder));
+            out.folders.push((folder, Use::Keeps));
+        }
     }
     out
 }
@@ -1599,20 +1650,34 @@ fn is_abandoned(job: &str, st: &dyn Storage, rel: &str, e: &Entry) -> bool {
 }
 
 /// The path without links and short names, also if only a folder above it exists so far.
-fn resolved(path: &std::path::Path) -> Option<std::path::PathBuf> {
+fn resolved(path: &Path) -> Option<std::path::PathBuf> {
     let (above, real) = path.ancestors().find_map(|a| Some((a, std::fs::canonicalize(a).ok()?)))?;
     Some(real.join(path.strip_prefix(above).ok()?))
 }
 
+/// A way of writing a folder so that everything inside it begins with it.
+fn normal(path: &str) -> String {
+    let path = path.replace('\\', "/").to_lowercase();
+    format!("{}/", path.trim_end_matches('/'))
+}
+
+/// The same for the place that a path really leads to.
+fn on_disk(path: &Path) -> Option<String> {
+    let real = resolved(path)?;
+    let real = real.to_string_lossy();
+    Some(match real.strip_prefix(r"\\?\UNC\") {
+        Some(share) => normal(&format!(r"\\{share}")),
+        None => normal(real.trim_start_matches(r"\\?\")),
+    })
+}
+
+fn real_path(st: &SharedStorage) -> String {
+    st.local_path("").and_then(|p| on_disk(&p)).unwrap_or_else(|| normal(&st.display()))
+}
+
 /// Roots inside one another would copy files into themselves. A single file cannot do that.
 fn check_overlap(roots: &[SharedStorage], job: &Job) -> Result<()> {
-    let norm = |s: &str| {
-        let s = s.replace('\\', "/").to_lowercase();
-        format!("{}/", s.trim_end_matches('/'))
-    };
-    let on_disk = |p: &std::path::Path| Some(norm(resolved(p)?.to_string_lossy().trim_start_matches(r"\\?\")));
-    let real = |st: &SharedStorage| st.local_path("").and_then(|p| on_disk(&p)).unwrap_or_else(|| norm(&st.display()));
-    let paths: Vec<String> = roots.iter().map(real).collect();
+    let paths: Vec<String> = roots.iter().map(real_path).collect();
     for (i, a) in paths.iter().enumerate() {
         for (j, b) in paths.iter().enumerate() {
             let harmless = a != b && once::is_single_file(job);
@@ -1624,8 +1689,8 @@ fn check_overlap(roots: &[SharedStorage], job: &Job) -> Result<()> {
     }
     for p in [&job.versioning.deleted, &job.versioning.modified] {
         if p.keep == KeepIn::Custom {
-            let folders = [Some(norm(&p.folder)), on_disk(std::path::Path::new(&p.folder))];
-            let displayed = roots.iter().map(|r| norm(&r.display()));
+            let folders = [Some(normal(&p.folder)), on_disk(Path::new(&p.folder))];
+            let displayed = roots.iter().map(|r| normal(&r.display()));
             if p.folder.trim().is_empty() {
                 return Err(Error::other(text!("error.version_folder")));
             }

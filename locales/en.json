@@ -36,6 +36,8 @@
   "activity.deleting": "Deleting {path}",
   "activity.waiting_for_lock": "Waiting for other computers",
   "activity.queued": "Waiting for \"{name}\", which uses the same disk or server",
+  "activity.queued.folder": "Waiting for \"{name}\", which uses the same folder",
+  "activity.queued.limit": "Waiting until one of the running jobs has finished",
   "activity.checking": "Checking {path}",
   "activity.retry": "Retry in {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "From, to",
   "transfers.limit.hours.about": "Every day. The period may go past midnight.",
   "transfers.jobs": "Several jobs",
+  "transfers.jobs.about": "Jobs that change the same folder always run one after the other.",
+  "transfers.together": "Jobs at the same time",
+  "transfers.together.about": "The others wait until one has finished. Automatic depends on the processor and the free memory.",
   "transfers.queue": "Jobs on the same disk take turns",
   "transfers.queue.about": "A job waits while another one uses the same disk or file server, so the first one is finished sooner. Jobs on different disks run at the same time. On a fast disk, all jobs together may be done sooner without this.",
   "transfers.locked": "Locked files",

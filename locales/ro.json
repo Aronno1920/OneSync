@@ -36,6 +36,8 @@
   "activity.deleting": "Se șterge {path}",
   "activity.waiting_for_lock": "Se așteaptă alte computere",
   "activity.queued": "Se așteaptă „{name}”, care folosește același disc sau server",
+  "activity.queued.folder": "Se așteaptă „{name}”, care folosește același folder",
+  "activity.queued.limit": "Se așteaptă terminarea uneia dintre sarcinile în curs",
   "activity.checking": "Se verifică {path}",
   "activity.retry": "Reîncercare în {seconds} s: {text}",
 
@@ -857,6 +859,9 @@
   "transfers.limit.hours": "De la, până la",
   "transfers.limit.hours.about": "În fiecare zi. Intervalul poate trece de miezul nopții.",
   "transfers.jobs": "Mai multe sarcini",
+  "transfers.jobs.about": "Sarcinile care modifică același folder rulează întotdeauna una după alta.",
+  "transfers.together": "Sarcini simultane",
+  "transfers.together.about": "Celelalte așteaptă până când se termină una. Alegerea automată depinde de procesor și de memoria liberă.",
   "transfers.queue": "Sarcinile de pe același disc rulează pe rând",
   "transfers.queue.about": "O sarcină așteaptă cât timp alta folosește același disc sau server de fișiere, astfel încât prima se termină mai devreme. Sarcinile de pe discuri diferite rulează în același timp. Pe un disc rapid, toate sarcinile împreună se pot termina mai devreme fără această setare.",
   "transfers.locked": "Fișiere blocate",
